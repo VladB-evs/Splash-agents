@@ -42,8 +42,8 @@ struct ChatContextFlowTests {
             #expect(state.draft.isEmpty)
             #expect(state.chats.current?.messages.last?.text == "Answer")
             let sent = try fixture.sent()
-            #expect(sent.count == 1 && sent[0].count == 1)
-            #expect(sent[0][0]["role"] as? String == "user")
+            // Splash's instructions lead the message.
+            #expect(sent.count == 1 && sent[0].map { $0["role"] as? String } == ["system", "user"])
             #expect(try fixture.counts() == counts)
             #expect(state.chats.conversations.first { $0.id == fixture.history.id } == fixture.history)
             state.chats.selection = fixture.history.id

@@ -2888,9 +2888,11 @@ struct ChatTests {
     @MainActor @Test func aDataFolderTheRuntimeRefusesBlocksTheLaunch() async throws {
         let fake = try FakeRuntime("splash-data-folder", launcher: "stepped_server")
         defer { try? FileManager.default.removeItem(at: fake.root) }
-        defer { unsetenv("SPLASH_DATA_DIR") }
-        setenv("SPLASH_DATA_DIR", "splash-data", 1)
-        let state = fake.state()
+        // The login shell names it, not this process's environment, which other tests change meanwhile.
+        let shell = fake.root.appending(path: "shell")
+        try "#!/bin/sh\nSPLASH_DATA_DIR=splash-data exec /bin/zsh -f \"$@\"\n".write(to: shell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
+        let state = fake.state(shell: Shell(path: shell.path, arguments: [], name: "zsh"))
         defer { state.quit() }
         await state.launch()
         #expect(state.blocker?.title == "Splash Can’t Use Its Data Folder")

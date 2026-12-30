@@ -38,6 +38,12 @@ struct SplashCommands: Commands {
             Button("Check for Updates…") { updates.check() }
                 .disabled(!updates.canCheck)
         }
+        // In the main window, not one of its own.
+        CommandGroup(replacing: .appSettings) {
+            Button("Agent Settings…") { inWindow { state.showPanel() } }
+                .keyboardShortcut(",")
+                .disabled(!state.available)
+        }
         CommandGroup(after: .pasteboard) {
             Button("Find…") { state.drawer.find() }
                 .keyboardShortcut("f")
@@ -59,12 +65,12 @@ struct SplashCommands: Commands {
                 if shows { state.toggleSidebar() } else { inWindow { state.showsSidebar = true } }
             }
             .keyboardShortcut("b")
-            .disabled(!state.available || state.section == .server)
+            .disabled(!state.available)
             Button(shows && state.showsDrawer ? "Hide Terminal and Logs" : "Show Terminal and Logs") {
                 if shows { state.toggleDrawer() } else { inWindow { state.showDrawer(state.drawer.part) } }
             }
             .keyboardShortcut("j")
-            .disabled(!state.available)
+            .disabled(!state.available || state.section == .terminal)
             Button("New Terminal") {
                 inWindow {
                     state.newTerminal()
@@ -156,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         termination?.resume()
         updates.start()
+        state.dictation.activate()
         Task { await state.launch() }
     }
 

@@ -54,9 +54,9 @@ struct FakeRuntime {
 
     /// An app's state on this runtime, its logs and defaults in the runtime's folder, its API key in
     /// a Keychain service of its own (`Keychain.forTests`).
-    @MainActor func state() -> AppState {
+    @MainActor func state(shell: Shell = .bare) -> AppState {
         let state = AppState(runtime: Runtime(root: root), folders: .init(logs: root, chats: chats), keychain: .forTests(),
-                             defaults: .kept(in: root), shell: { .bare })
+                             defaults: .kept(in: root), shell: { shell })
         state.refresh()
         return state
     }

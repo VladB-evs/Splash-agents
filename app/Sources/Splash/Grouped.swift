@@ -27,7 +27,6 @@ struct GroupedPage<Content: View>: View {
                 .toggleStyle(GroupedSwitch())
                 .environment(state)
         }
-        .toolbarLine()
     }
 }
 

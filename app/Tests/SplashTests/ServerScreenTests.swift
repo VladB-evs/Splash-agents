@@ -301,6 +301,8 @@ extension ServerScreenTests {
             try fake.install(model, family: family, bytes: Format.gigabytes(gigabytes))
         }
         let state = fake.state()
+        // These tests read the page across the window, without the sidebar, whose faces blink.
+        state.showsSidebar = false
         await state.launch()
         return state
     }

@@ -30,7 +30,7 @@ struct TranscriptTests {
         #expect(json["askAgain"] as? [String: AnyHashable] == ["enabled": false, "help": "Ask Big Again"])
         let messages = try #require(json["messages"] as? [[String: Any]])
         #expect(messages.map { $0["role"] as? String } == ["user", "assistant", "user", "assistant"])
-        #expect(messages.allSatisfy { Set($0.keys) == ["id", "role", "text", "reasoning", "images", "documents", "error", "line", "live", "details"] })
+        #expect(messages.allSatisfy { Set($0.keys) == ["id", "role", "text", "reasoning", "images", "documents", "tools", "error", "line", "live", "details"] })
         #expect(messages[0]["images"] as? [String] == ["chat-image://\(conversation.messages[0].id.uuidString)/0"])
         #expect(messages[0]["documents"] as? [[String: String]] == [["name": "Plan.pdf", "details": "1 page · \(Format.size(900))"]])
         #expect(messages[2]["documents"] as? [[String: String]] == [])
@@ -158,6 +158,7 @@ struct TranscriptTests {
         try JSONEncoder().encode(conversation).write(to: folder.appending(path: "\(conversation.id.uuidString).json"))
         let state = AppState.forTests(in: folder)
         state.chats.selection = conversation.id
+        state.section = .chat
         _ = NSApplication.shared
         let window = NSWindow(contentViewController: NSHostingController(rootView: ChatScreen().environment(state)))
         window.setContentSize(CGSize(width: 900, height: 600))

@@ -87,6 +87,8 @@ def info_plist(version, build, macos_min):
         "LSMinimumSystemVersion": macos_min,
         "LSApplicationCategoryType": "public.app-category.developer-tools",
         "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription": "Splash listens in voice chat, dictation and meetings. The sound stays on this Mac.",
+        "NSAudioCaptureUsageDescription": "Splash records the computer audio of a meeting. The sound stays on this Mac.",
         # The app's chat, health and status requests go to its own server,
         # over plain HTTP on 127.0.0.1.
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
@@ -178,6 +180,8 @@ def assemble(app, products, version, macos_min):
     (contents / "MacOS").mkdir(parents=True)
     shutil.copy2(products / "Splash", contents / "MacOS/Splash")
     add_sparkle(contents / "Frameworks", products / "Sparkle.framework")
+    llama = contents / "Frameworks/llama.framework"
+    subprocess.run(["ditto", str(products / llama.name), str(llama)], check=True)
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info_plist(version, build_number(), macos_min), stream)
     runtime = contents / "Resources/splash"
@@ -196,10 +200,17 @@ def assemble(app, products, version, macos_min):
                 path.chmod(package.file_mode(mode))
 
 
+def is_local(identity):
+    """Whether identity signs for this Mac alone: ad hoc, or a development certificate,
+    whose signature, unlike an ad hoc one, macOS knows again after a new build, so that
+    the permissions the user gave stay."""
+    return identity == "-" or identity.startswith("Apple Development:")
+
+
 def codesign_command(path, identity, *options):
-    """The command that signs path ad hoc ("-") or with identity and the secure
-    timestamp notarization requires."""
-    timestamp = "--timestamp=none" if identity == "-" else "--timestamp"
+    """The command that signs path for this Mac alone (is_local), or with identity and the
+    secure timestamp notarization requires."""
+    timestamp = "--timestamp=none" if is_local(identity) else "--timestamp"
     return ["codesign", "--force", "--sign", identity, timestamp, *options, str(path)]
 
 
@@ -211,7 +222,8 @@ def sign(app, identity):
     """Sign each Mach-O file of the runtime, which --deep skips, then Sparkle from the
     inside out, then app; return the number of runtime files."""
     # An ad hoc signature names no team, by which the hardened runtime loads libraries.
-    hardened = () if identity == "-" else ("--options", "runtime")
+    # The hardened runtime would also keep the microphone from voice chat.
+    hardened = () if is_local(identity) else ("--options", "runtime")
     runtime = app / "Contents/Resources/splash"
     identifiers = {
         (runtime / path).resolve(): identifier
@@ -226,6 +238,7 @@ def sign(app, identity):
     for helper in SPARKLE_HELPERS:
         codesign(sparkle / helper, identity, *hardened)
     codesign(sparkle, identity, *hardened)
+    codesign(app / "Contents/Frameworks/llama.framework", identity, *hardened)
     codesign(app, identity, *hardened)
     for binary in binaries:
         subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)

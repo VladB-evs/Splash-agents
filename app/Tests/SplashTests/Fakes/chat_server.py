@@ -1,5 +1,5 @@
 # A ready `splash serve` of a model that sees images and thinks (ChatScreenTests). Files
-# in its folder steer it: `hold` before a message, `refuse` it, `wait` before the reply.
+# in its folder steer it: `hold` before a message, `refuse` it, `wait` before the reply. It writes `asked` and `warmed`.
 import json
 import os
 import runpy
@@ -44,10 +44,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if body.get("priority") == "background" and body.get("max_tokens") == 1:
+            (root / "warmed").write_text(json.dumps(body))
+            return self.reply({})
         if not body.get("stream"):
             time.sleep(0.4)
             title = {"choices": [{"message": {"content": "A Title"}, "finish_reason": "stop"}]}
             return self.reply(title)
+        with (root / "asked").open("a") as asked:
+            asked.write("x")
         while (root / "hold").exists():
             time.sleep(0.01)
         if (root / "refuse").exists():

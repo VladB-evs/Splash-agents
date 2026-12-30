@@ -1,0 +1,2 @@
+dictation-start.wav and dictation-stop.wav: "bong_001" from Interface Sounds by Kenney (kenney.nl), CC0 1.0.
+The stop sound is the same file at 0.75 of its sample rate.

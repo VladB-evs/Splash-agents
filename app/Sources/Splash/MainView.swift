@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The main window: the Chat or the Server.
+/// The main window: the agents' sidebar beside the Chat, the Server or the MCP servers.
 struct MainView: View {
     @Environment(AppState.self) private var state
 
@@ -11,7 +11,9 @@ struct MainView: View {
                 content.animation(Motion.settle, value: state.server.stage)
             }
         }
-            .frame(minWidth: 800, minHeight: 560)
+            // The Server's control bar takes width beside the sidebar.
+            .frame(minWidth: state.section == .server && state.showsSidebar ? 920 : 800,
+                   minHeight: 560)
             .navigationTitle("Splash")
             .toolbar(removing: .title)
             // The window would draw a band over the sidebar too once a transcript scrolls under the toolbar.
@@ -20,19 +22,25 @@ struct MainView: View {
                 if state.available {
                     ToolbarItem(placement: .navigation) { SidebarButton() }
                         .sharedBackgroundVisibility(.hidden)
-                    ToolbarItem(placement: .navigation) { SectionSwitch() }
-                        .sharedBackgroundVisibility(.hidden)
                 }
                 ToolbarSpacer(.flexible)
-                if state.available {
+                if state.available && state.section == .chat {
                     ToolbarItem {
-                        Button { state.toggleDrawer() } label: {
-                            Label("Terminal and Logs", systemImage: "terminal")
+                        Button {
+                            if state.showsPanel { state.showsPanel = false } else { state.showPanel() }
+                        } label: {
+                            // As the sidebar's button, at the other end.
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 15))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .contentShape(.circle)
                         }
-                        .help(state.showsDrawer ? "Hide Terminal and Logs (⌘J)" : "Show Terminal and Logs (⌘J)")
+                        .buttonStyle(HoverStyle(padding: EdgeInsets(), shape: AnyShape(.circle), held: state.showsPanel))
+                        .accessibilityLabel("Agent Settings")
+                        .help(state.showsPanel ? "Hide Agent Settings (⌘,)" : "Show Agent Settings (⌘,)")
                     }
-                    ToolbarItem { ServerButton() }
-                        .sharedBackgroundVisibility(.hidden)
+                    .sharedBackgroundVisibility(.hidden)
                 }
             }
             .onChange(of: state.announcement) { _, announcement in
@@ -42,7 +50,11 @@ struct MainView: View {
                 state.transcript.page.load()
                 state.windowShows = true
             }
-            .onDisappear { state.windowShows = false }
+            .onDisappear {
+                state.windowShows = false
+                // With no window, nothing would show that the microphone is on.
+                state.endVoice()
+            }
     }
 
     @ViewBuilder private var content: some View {
@@ -57,10 +69,7 @@ struct MainView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            switch state.section {
-            case .server: ServerView()
-            case .chat: ChatScreen()
-            }
+            ChatScreen()
         }
     }
 }
@@ -68,15 +77,21 @@ struct MainView: View {
 extension View {
     /// The line under the toolbar, over the top of a page that ends there.
     func toolbarLine() -> some View {
-        overlay(alignment: .top) { ToolbarLine() }
+        overlay(alignment: .top) { Hairline(.horizontal) }
     }
 }
 
-private struct ToolbarLine: View {
+/// The window's one kind of line, a pixel wide.
+struct Hairline: View {
+    let axis: Axis
     @Environment(\.displayScale) private var displayScale
 
+    init(_ axis: Axis) { self.axis = axis }
+
     var body: some View {
-        Rectangle().fill(.separator).frame(height: 1 / displayScale)
+        Rectangle()
+            .fill(.separator)
+            .frame(width: axis == .vertical ? 1 / displayScale : nil, height: axis == .horizontal ? 1 / displayScale : nil)
     }
 }
 
@@ -98,16 +113,6 @@ struct Offered: Layout {
 
     func explicitAlignment(of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
                            subviews: Subviews, cache: inout ()) -> CGFloat? { nil }
-}
-
-struct SectionSwitch: View {
-    @Environment(AppState.self) private var state
-
-    var body: some View {
-        Segments(selected: state.section, height: 28, pick: { state.section = $0 }, segments: [
-            .init(title: "Chat", value: .chat, help: "Chat with the model that runs (⌘2)"),
-        ])
-    }
 }
 
 /// Segments in a well, the picked one on a sliding pill; none is picked while `selected` is none of theirs.
@@ -157,25 +162,48 @@ struct Segments<Value: Hashable>: View {
 /// Without the divider's point.
 let sidebarWidth: CGFloat = 280
 
-/// The Chat's sidebar beside its content; hidden, it keeps its state at no width.
-struct WithSidebar<Side: View, Content: View>: View {
+/// The minimized sidebar.
+let railWidth: CGFloat = 76
+
+/// The sidebar beside its content; minimized, it shows the rail and keeps its state.
+struct WithSidebar<Side: View, Rail: View, Content: View>: View {
     @Environment(AppState.self) private var state
     @ViewBuilder let side: Side
+    @ViewBuilder let rail: Rail
     @ViewBuilder let content: Content
 
     var body: some View {
         let shown = state.showsSidebar
+        // With no rail, a hidden sidebar takes no width.
+        let least: CGFloat = Rail.self == EmptyView.self ? 0 : railWidth + 1
         HStack(spacing: 0) {
             HStack(spacing: 0) {
-                side.frame(width: sidebarWidth).modifier(GivesKeyboardBack(shown: shown))
-                Divider().ignoresSafeArea(edges: .top)
+                ZStack(alignment: .leading) {
+                    side.frame(width: sidebarWidth).modifier(GivesKeyboardBack(shown: shown))
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                    if !shown {
+                        rail.frame(width: railWidth)
+                    }
+                }
+                Color.clear.frame(width: 1)
             }
-            .frame(width: shown ? nil : 0, alignment: .trailing)
+            .frame(width: shown ? nil : least, alignment: .leading)
             .clipped()
-            .allowsHitTesting(shown)
-            .accessibilityHidden(!shown)
+            // Outside the clipping, so that the line reaches the window's top. Beside the rail it stops
+            // under the toolbar, whose buttons are wider than the rail.
+            .overlay(alignment: .trailing) {
+                Hairline(.vertical).ignoresSafeArea(edges: shown ? .top : []).opacity(shown || least > 0 ? 1 : 0)
+            }
             content
         }
+    }
+}
+
+extension WithSidebar where Rail == EmptyView {
+    init(@ViewBuilder side: () -> Side, @ViewBuilder content: () -> Content) {
+        self.init(side: side, rail: { EmptyView() }, content: content)
     }
 }
 
@@ -236,7 +264,7 @@ extension AppState {
         withAnimation(Motion.settle) { showsSidebar.toggle() }
     }
 
-    var terminalShows: Bool { showsDrawer && drawer.part == .terminal }
+    var terminalShows: Bool { (showsDrawer || section == .terminal) && drawer.part == .terminal }
 }
 
 struct SidebarButton: View {
@@ -253,7 +281,6 @@ struct SidebarButton: View {
         .buttonStyle(HoverStyle(padding: EdgeInsets(), shape: AnyShape(.circle)))
         .accessibilityLabel(state.showsSidebar ? "Hide Sidebar" : "Show Sidebar")
         .help(state.showsSidebar ? "Hide Sidebar (⌘B)" : "Show Sidebar (⌘B)")
-        .disabled(state.section == .server)
     }
 }
 
@@ -271,60 +298,6 @@ extension AppState {
         switch server.phase {
         case .starting, .ready, .stopping: return name
         case .stopped, .failed: return "Server"
-        }
-    }
-}
-
-struct ServerButton: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let selected = state.section == .server
-        Button { state.section = .server } label: {
-            HStack(spacing: 7) {
-                indicator
-                    .frame(width: 12, height: 12)
-                // Cut at its end: a middle cut takes the model's name away.
-                Text(state.serverTitle)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 220)
-            }
-            .font(.callout.weight(.medium))
-            .foregroundStyle(selected ? .primary : .secondary)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background {
-                if selected { Capsule.pill(colorScheme) }
-            }
-            .padding(2)
-            .background(Capsule.track(colorScheme))
-            .contentShape(.capsule)
-        }
-        .buttonStyle(HoverStyle(padding: EdgeInsets(), shape: AnyShape(.capsule)))
-        .animation(Motion.settle, value: selected)
-        .help("\(state.downloadStatus ?? state.status) (⌘1)")
-        .accessibilityLabel("Server")
-        .accessibilityValue(state.downloadStatus ?? state.status)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder private var indicator: some View {
-        if state.installer.running {
-            if let progress = state.installer.progress, progress.total > 0 {
-                Ring(fraction: progress.fraction, tint: Color.splash, size: 11)
-            } else {
-                ProgressView().controlSize(.mini)
-            }
-        } else {
-            switch state.serverStatus.look {
-            case .loading: ProgressView().controlSize(.mini)
-            case .on: Light()
-            case .asleep: Light(color: .splash.opacity(0.4))
-            case .failed: Light(color: .red)
-            case .off: Light(color: .secondary.opacity(0.5))
-            }
         }
     }
 }

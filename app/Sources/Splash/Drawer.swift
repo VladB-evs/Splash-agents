@@ -207,13 +207,16 @@ struct WithDrawer<Content: View>: View {
             content
                 .transaction(value: shown) { $0.animation = nil }
             // Closed, it stays in the window, clipped to no height, which keeps its terminals' views.
-            DrawerView(tallest: tallest)
-                .frame(height: height, alignment: .top)
-                .modifier(GivesKeyboardBack(shown: shown))
-                .transaction(value: shown) { $0.animation = nil }
-                .modifier(Slide(shown: shown ? 1 : 0, height: height))
-                .allowsHitTesting(shown)
-                .accessibilityHidden(!shown)
+            // Gone while Settings shows the terminals, as each has one view.
+            if state.section != .terminal {
+                DrawerView(tallest: tallest)
+                    .frame(height: height, alignment: .top)
+                    .modifier(GivesKeyboardBack(shown: shown))
+                    .transaction(value: shown) { $0.animation = nil }
+                    .modifier(Slide(shown: shown ? 1 : 0, height: height))
+                    .allowsHitTesting(shown)
+                    .accessibilityHidden(!shown)
+            }
         }
         // Animated here, not where `shown` changes: SwiftUI misses a closing in one turn with unanimated changes.
         .animation(Motion.settle, value: shown)
@@ -239,9 +242,23 @@ private struct Slide: ViewModifier, @preconcurrency Animatable {
     }
 }
 
+/// Settings, "Terminal and Logs": the drawer's content, over the whole page.
+struct TerminalPage: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        DrawerView(tallest: 0, page: true)
+            .onAppear {
+                if state.drawer.part == .terminal && state.drawer.terminals.isEmpty { state.newTerminal() }
+            }
+    }
+}
+
 private struct DrawerView: View {
     @Environment(AppState.self) private var state
     let tallest: CGFloat
+    /// Whether it is a page of its own, which neither resizes nor hides.
+    var page = false
     @State private var dragged: CGFloat?
 
     var body: some View {
@@ -250,6 +267,7 @@ private struct DrawerView: View {
         VStack(spacing: 0) {
             Divider()
                 .overlay(alignment: .center) {
+                    if !page {
                     Color.clear
                         .frame(height: 8)
                         .contentShape(.rect)
@@ -261,9 +279,14 @@ private struct DrawerView: View {
                                 state.drawerHeight = min(max(start - value.translation.height, 120), tallest)
                             }
                             .onEnded { _ in dragged = nil })
+                    }
                 }
             HStack(spacing: 10) {
-                Segments(selected: drawer.part, pick: { state.showDrawer($0) }, segments: [
+                Segments(selected: drawer.part, pick: { part in
+                    guard page else { return state.showDrawer(part) }
+                    drawer.part = part
+                    if part == .terminal && drawer.terminals.isEmpty { state.newTerminal() }
+                }, segments: [
                     .init(title: "Terminal", value: .terminal),
                     .init(title: "Logs", value: .logs),
                 ])
@@ -282,14 +305,16 @@ private struct DrawerView: View {
                     .help("Show in Finder")
                     .accessibilityLabel("Show in Finder")
                 }
-                Button {
-                    state.toggleDrawer()
-                } label: {
-                    Image(systemName: "chevron.down")
+                if !page {
+                    Button {
+                        state.toggleDrawer()
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .buttonStyle(.hover)
+                    .help("Hide (⌘J)")
+                    .accessibilityLabel("Hide Terminal and Logs")
                 }
-                .buttonStyle(.hover)
-                .help("Hide (⌘J)")
-                .accessibilityLabel("Hide Terminal and Logs")
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
@@ -306,7 +331,7 @@ private struct DrawerView: View {
                         .accessibilityHidden(!picked)
                 }
                 // Only while it shows: hidden, it would follow its file and lay its text out again.
-                if state.showsDrawer && drawer.part == .logs {
+                if page || state.showsDrawer, drawer.part == .logs {
                     LogText(url: drawer.log.url(in: state)) {
                         drawer.logText = $0
                         $0.takeKeyboard()

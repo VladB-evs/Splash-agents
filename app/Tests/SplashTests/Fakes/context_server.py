@@ -73,7 +73,8 @@ class Handler(BaseHTTPRequestHandler):
                 (root / "counting").touch()
                 time.sleep(5)
             count = 100 + sum(
-                size(m["content"]) + len(m.get("reasoning_content", "").encode())
+                # A system prompt counts as 44, whatever the app says of itself, so that the drafts set the level.
+                (44 if m["role"] == "system" else size(m["content"])) + len(m.get("reasoning_content", "").encode())
                 for m in body["messages"]
             )
             return self.reply({"input_tokens": count})

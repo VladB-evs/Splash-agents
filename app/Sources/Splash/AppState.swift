@@ -6,7 +6,11 @@ import Observation
 /// conversations.
 @MainActor @Observable
 final class AppState {
-    enum Section: Hashable { case server, chat }
+    /// The chat, or one of the pages of Settings.
+    enum Section: Hashable { case server, chat, mcp, memory, voice, dictation, terminal, meetings, workflows
+
+        var isSettings: Bool { self != .chat && self != .meetings && self != .workflows }
+    }
 
     /// Where the app keeps what it writes: the logs of its server and downloads, and the chats.
     struct Folders {
@@ -33,6 +37,8 @@ final class AppState {
     let installer: Installer
     let catalog: Catalog
     let chats: ChatStore
+    /// The agents and the MCP servers.
+    let hub: AgentHub
     /// The count of the next prompt, which the composer's ring shows.
     let chatContext = ChatContext()
     /// The message being written in each chat, kept while the window shows something else.
@@ -49,6 +55,13 @@ final class AppState {
     /// the height the user dragged them to.
     let drawer: Drawer
     var showsDrawer = false
+    /// Whether the agent's settings show in the chat's place.
+    var showsPanel = false
+
+    func showPanel() {
+        section = .chat
+        showsPanel = true
+    }
     var drawerHeight: CGFloat = 280
     /// The models to pick from: of a family this runtime serves or a file not prepared yet, but none whose files are gone.
     var installed: [InstalledModel] { offered.filter { $0.missingFrom == nil } }
@@ -115,6 +128,14 @@ final class AppState {
         } ?? []
         drawer = Drawer(shell: shell)
         chats = ChatStore(folder: folders.chats)
+        voiceModels = VoiceModels(folder: folders.chats.deletingLastPathComponent().appending(path: "Voice"))
+        meetings = MeetingStore(folder: folders.chats.deletingLastPathComponent().appending(path: "Meetings"),
+                                models: voiceModels.folder)
+        dictations = DictationHistory(file: folders.chats.deletingLastPathComponent().appending(path: "dictations.json"))
+        hub = AgentHub(file: folders.chats.appending(path: "Agents/agents.json"),
+                       memory: folders.chats.deletingLastPathComponent().appending(path: "memory.md"),
+                       environment: { runtime.userEnvironment })
+        hub.meetings = meetings
         draft = Draft(files: chats.attachments, kept: chats.drafts) { [chats] in chats.selection }
         server = Server(runtime: runtime, log: folders.logs.appending(path: "server.log"), defaults: defaults)
         installer = Installer(runtime: runtime, log: folders.logs.appending(path: "install.log"), defaults: defaults)
@@ -138,6 +159,7 @@ final class AppState {
         server.phaseChanged = { [weak self] in
             self?.refresh()
             self?.shareGpu()
+            self?.warmPrompt()
         }
         // The models on a disk come and go with it.
         for change in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
@@ -145,6 +167,12 @@ final class AppState {
                 MainActor.assumeIsolated { _ = self?.refresh() }
             }
         }
+        chats.toolbox = ChatStore.Toolbox(
+            title: { [hub] call, agent in hub.title(of: call, for: hub.agent(agent)) },
+            independent: { [hub] call, agent in hub.independent(call, for: hub.agent(agent)) },
+            run: { [hub, chats] call, agent, target, progress in
+                await hub.run(call, for: hub.agent(agent), target: target, files: chats.attachments, progress: progress)
+            })
         // Asked from the page, which then has the keyboard: the composer takes it back.
         transcript.askAgain = { [weak self] in
             self?.retry()
@@ -298,6 +326,7 @@ final class AppState {
         // that can't be read, as one a newer app wrote, may be theirs; the others' attachments stay.
         if chats.readAll { draft.forget(draft.chats.subtracting(chats.conversations.map(\.id))) }
         chats.adoptFiles(keeping: draft.attachmentFiles)
+        hub.connectAll()
         // Which families the runtime serves, read beside the listing and the stops, and known before
         // the window shows the models, so that it lists from the first only those it offers.
         let served = Task { await runtime.families() }
@@ -464,7 +493,10 @@ final class AppState {
     /// Stops all the app started, and starts nothing after.
     func quit() {
         quitting = true
+        endVoice()
         chats.quit()
+        hub.quit()
+        meetings.finish()
         drawer.endAll()
         // A deletion cut short would leave files no one uses: the quit waits for it.
         if installer.work != .removal { installer.cancel() }
@@ -497,8 +529,10 @@ final class AppState {
 
     /// Whether the draft can go, as far as the app knows; the server checks it too.
     var canSendDraft: Bool {
-        guard !draft.isEmpty, draft.attaching == 0, server.answers, chats.streaming == nil,
-              attachmentProblem == nil else { return false }
+        guard !draft.isEmpty, draft.attaching == 0, chats.streaming == nil, !awaitingModel else { return false }
+        // The model to come is checked once it runs.
+        if mustLoad(for: chats.agent) { return true }
+        guard server.answers, attachmentProblem == nil else { return false }
         return overflow == nil
     }
 
@@ -558,6 +592,7 @@ final class AppState {
         let open = chats.selection
         let alone = Self.attachmentProblem(draft.attachments, vision: server.acceptsImages, limits: server.limits)
         let carried = overflow != nil || (attachmentProblem != nil && alone == nil)
+        showsPanel = false
         chats.newChat()
         if carried { draft.carry(from: open) }
     }
@@ -568,9 +603,63 @@ final class AppState {
         draft.forget(ids)
     }
 
+    /// Models picked in the composer in place of an agent's default, by agent, until the app quits.
+    var pickedModels: [UUID: String] = [:]
+    /// A message or a voice chat waits for its model.
+    private(set) var awaitingModel = false
+
+    /// The model the agent's chats use: the one picked for it, else its default, else the one that
+    /// runs or ran last.
+    func model(for agent: UUID?) -> String? {
+        let profile = hub.agent(agent)
+        let here = { (id: String) in self.installed.contains { $0.id == id } }
+        if let own = pickedModels[profile.id] ?? profile.model, here(own) { return own }
+        if let running = checkedModel { return running }
+        if let last = selection, here(last) { return last }
+        return installed.first { canStart($0.id) }?.id
+    }
+
+    /// Whether the agent's model has to start first.
+    func mustLoad(for agent: UUID?) -> Bool {
+        guard let model = model(for: agent) else { return false }
+        return model != checkedModel && canStart(model)
+    }
+
+    /// What picking `model` in the composer does.
+    func pick(_ model: String) {
+        let agent = hub.agent(chats.agent)
+        if agent.model != nil { pickedModels[agent.id] = model }
+        choose(model)
+    }
+
+    /// Starts the agent's model where it doesn't run, and waits until it answers; false where it can't.
+    private func loadModel(for agent: UUID?) async -> Bool {
+        guard let model = model(for: agent) else { return false }
+        choose(model)
+        // Until it answers, or fails, is stopped or gives way to another.
+        while checkedModel == model {
+            if server.answers && server.model == model { return true }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return false
+    }
+
+    /// Runs `then` once the chat's model answers, if the same chat is still open.
+    private func afterLoading(_ then: @escaping @MainActor () -> Void) {
+        let chat = chats.selection, agent = chats.agent
+        awaitingModel = true
+        Task {
+            let loaded = await loadModel(for: agent)
+            awaitingModel = false
+            if loaded && chats.selection == chat && chats.agent == agent { then() }
+        }
+    }
+
     /// A new chat shows only once the server has taken its message; one that comes back returns to its chat's draft.
     func sendDraft() {
-        guard canSendDraft, let target else { return }
+        guard canSendDraft else { return }
+        if mustLoad(for: chats.agent) { return afterLoading { [weak self] in self?.sendDraft() } }
+        guard let target else { return }
         let message = draft.message, chat = chats.selection
         chats.send(message.text, attachments: message.attachments, to: target) { [weak self] refused in
             self?.draft.restore(refused)
@@ -585,10 +674,136 @@ final class AppState {
         chats.retry(with: target) { [weak self] refused in self?.draft.restore(refused) }
     }
 
-    private var target: ChatTarget? {
+    let meetings: MeetingStore
+
+    /// Splash's notes of the meeting, once the model serves.
+    func summarize(_ meeting: UUID) {
+        guard let target = target(for: nil) else { return }
+        meetings.summarize(meeting, with: target, files: chats.attachments)
+    }
+
+    /// The voice chat's models.
+    let voiceModels: VoiceModels
+    /// The speech models, one copy for the voice chat and the dictation, which never run together.
+    @ObservationIgnored private(set) lazy var speech = LocalSpeech(folder: voiceModels.folder)
+    /// Dictation into any app.
+    @ObservationIgnored private(set) lazy var dictation = Dictation(state: self, defaults: defaults)
+    /// What was dictated within the last day.
+    let dictations: DictationHistory
+    /// The voice chat that is open.
+    var voice: VoiceSession?
+    var showsVoice = true
+
+    var voiceName: String {
+        get {
+            access(keyPath: \.voiceName)
+            // A voice whose file is gone gives way to the default.
+            let chosen = defaults.string(forKey: Preference.voice) ?? LocalSpeech.voice
+            switch VoiceEngine(voice: chosen) {
+            case .nano where voiceModels.hasNano: return chosen
+            case .kokoro where voiceModels.voices.contains(chosen): return chosen
+            default: return LocalSpeech.voice
+            }
+        }
+        set {
+            withMutation(keyPath: \.voiceName) {
+                defaults.set(newValue, forKey: Preference.voice)
+                if VoiceEngine(voice: newValue) == .kokoro { defaults.set(newValue, forKey: Preference.kokoroVoice) }
+            }
+        }
+    }
+
+    /// The Kokoro voice chosen last.
+    var kokoroVoice: String {
+        let chosen = defaults.string(forKey: Preference.kokoroVoice) ?? LocalSpeech.voice
+        return voiceModels.voices.contains(chosen) ? chosen : LocalSpeech.voice
+    }
+
+    var voiceSpeed: Double {
+        get {
+            access(keyPath: \.voiceSpeed)
+            return defaults.object(forKey: Preference.voiceSpeed) as? Double ?? 1
+        }
+        set { withMutation(keyPath: \.voiceSpeed) { defaults.set(newValue, forKey: Preference.voiceSpeed) } }
+    }
+
+    /// Off unless asked for: thinking delays the answer.
+    var voiceThinks: Bool {
+        get {
+            access(keyPath: \.voiceThinks)
+            return defaults.bool(forKey: Preference.voiceThinks)
+        }
+        set { withMutation(keyPath: \.voiceThinks) { defaults.set(newValue, forKey: Preference.voiceThinks) } }
+    }
+
+    /// Whether the voice screen shows, rather than the bar over everything else.
+    var voiceShows: Bool {
+        guard let voice else { return false }
+        return showsVoice && section == .chat && chats.selection == voice.conversation
+    }
+
+    /// Starts a voice chat in the open chat, or goes back to the one under way.
+    func startVoice() {
+        showsVoice = true
+        if let voice {
+            section = .chat
+            if let conversation = voice.conversation {
+                chats.selection = conversation
+            } else {
+                chats.selection = nil
+                chats.newAgent = voice.agent
+            }
+            return
+        }
+        if mustLoad(for: chats.agent) {
+            guard !awaitingModel else { return }
+            return afterLoading { [weak self] in self?.startVoice() }
+        }
+        guard server.answers else { return }
+        dictation.cancel()
+        let session = VoiceSession(state: self, speech: speech, sound: DeviceSound())
+        voice = session
+        session.start()
+    }
+
+    func endVoice() {
+        voice?.end()
+        voice = nil
+    }
+
+    /// Where a spoken message goes: `agent`, told it is heard and not read, and thinking first only where asked.
+    func voiceTarget(for agent: UUID?) -> ChatTarget? {
+        guard var target = target(for: agent) else { return nil }
+        let tags = switch VoiceEngine(voice: voiceName) {
+        case .kokoro: ""
+        case .nano: VoiceText.tags
+        }
+        target.instructions = [target.instructions, VoiceText.instructions, tags].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if !voiceThinks, server.reasoning?.thinks != nil { target.effort = "none" }
+        return target
+    }
+
+    private var target: ChatTarget? { target(for: chats.agent) }
+
+    @ObservationIgnored private var warming: Task<Void, Never>?
+
+    /// Once a model answers and the MCP servers gave their tools, has it read the open agent's prompt ahead of a message.
+    private func warmPrompt() {
+        warming?.cancel()
+        guard server.phase == .ready else { return }
+        warming = Task { [weak self] in
+            await self?.hub.ready()
+            guard let self, !Task.isCancelled, chats.streaming == nil, let target else { return }
+            try? await ChatClient.warm(target, history: chats.current?.messages ?? [], files: chats.attachments)
+        }
+    }
+
+    private func target(for id: UUID?) -> ChatTarget? {
         guard server.phase == .ready, let model = server.model else { return nil }
+        let agent = hub.agent(id)
         return ChatTarget(url: server.settings.url, model: model, acceptsImages: server.acceptsImages, effort: effort,
-                          context: server.context, apiKey: server.settings.apiKey)
+                          context: server.context, apiKey: server.settings.apiKey, instructions: hub.instructions(for: agent),
+                          tools: hub.tools(for: agent), agent: agent.isSplash ? nil : agent.name)
     }
 
     /// The reasoning effort messages to the model that runs ask for, as chosen for it; empty for

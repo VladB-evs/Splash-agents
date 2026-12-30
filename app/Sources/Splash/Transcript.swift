@@ -103,6 +103,17 @@ struct TranscriptMessage: Encodable, Equatable {
     let reasoning: String
     let images: [Attachment]
     let documents: [Document]
+    let tools: [Tool]
+
+    struct Tool: Encodable, Equatable {
+        let title: String
+        /// What it was asked and what it answered.
+        let detail: String
+        /// `running`, `done` or `failed`.
+        let state: String
+        /// The thinking that led to it, on the first tool of its round.
+        var thought = ""
+    }
 
     struct Document: Encodable, Equatable {
         let name: String
@@ -118,20 +129,29 @@ struct TranscriptMessage: Encodable, Equatable {
     init(_ message: ChatMessage, live: ChatStore.Live?, asleep: Bool, name: (String) -> String) {
         id = message.id
         role = message.role
-        text = message.text
+        let steps = message.steps ?? []
+        text = (steps.map(\.text) + [message.text]).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        // The thinking since the last tool; what led to each tool goes with it.
         reasoning = message.reasoning
+        tools = steps.flatMap { step in
+            step.runs.enumerated().map { index, run in
+                Tool(title: run.title, detail: "\(run.arguments)\n\n\(run.result?.prefix(4000) ?? "")",
+                     state: run.failed ? "failed" : run.result != nil ? "done" : live != nil ? "running" : "failed",
+                     thought: index == 0 ? step.reasoning : "")
+            }
+        }
         images = (message.attachments ?? []).filter { $0.kind == .image }
         documents = (message.attachments ?? []).filter { $0.kind == .pdf }.map { Document(name: $0.name ?? "PDF", details: $0.details) }
         error = message.error
         line = message.role == .assistant ? ReplyLine(message, live: live, asleep: asleep) : nil
         self.live = live != nil
-        details = [message.model.map(name), message.tokensPerSecond.map { "\(Format.whole($0)) tok/s" },
+        details = [message.agent, message.model.map(name), message.tokensPerSecond.map { "\(Format.whole($0)) tok/s" },
                    message.stopped == true ? "Stopped" : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
     private enum CodingKeys: CodingKey {
-        case id, role, text, reasoning, images, documents, error, line, live, details
+        case id, role, text, reasoning, images, documents, tools, error, line, live, details
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -142,6 +162,7 @@ struct TranscriptMessage: Encodable, Equatable {
         try container.encode(reasoning, forKey: .reasoning)
         try container.encode(images.indices.map { ChatImages.url(message: id, index: $0) }, forKey: .images)
         try container.encode(documents, forKey: .documents)
+        try container.encode(tools, forKey: .tools)
         try container.encode(error, forKey: .error)
         try container.encode(line, forKey: .line)
         try container.encode(live, forKey: .live)
@@ -169,22 +190,32 @@ struct ReplyLine: Encodable, Equatable {
 }
 
 extension ReplyLine {
-    /// Nil for a reply that neither waits for its answer nor thought.
+    /// Nil for a reply that neither waits for its answer, thought nor used a tool.
     init?(_ message: ChatMessage, live: ChatStore.Live?, asleep: Bool) {
         let waiting = message.text.isEmpty ? live : nil
-        if let live = waiting, message.reasoning.isEmpty {
+        let runs = message.steps?.flatMap(\.runs) ?? []
+        let thought = !message.reasoning.isEmpty || message.steps?.contains { !$0.reasoning.isEmpty } == true
+        if let run = live == nil ? nil : runs.last(where: { $0.result == nil }) {
+            verb = "\(run.title)…"
+            facts = nil
+            since = live?.thinking
+        } else if let live = waiting, !thought, runs.isEmpty {
             verb = asleep ? "Loading into memory" : "Reading"
             facts = asleep ? nil : live.read.map { "\(Int($0 * 100))%" }
             since = facts == nil ? live.asked : nil
-        } else if let started = waiting?.thinking {
-            verb = "Thinking"
+        } else if let waiting {
+            verb = thought ? "Thinking" : "Working"
             facts = nil
-            since = started
-        } else if !message.reasoning.isEmpty {
-            verb = "Thinking"
-            let facts = [message.reasoningTokens.map { "\(Format.count($0)) tokens" }, message.thinkingTime.map(Format.seconds)]
-                .compactMap { $0 }.joined(separator: " · ")
-            self.facts = facts.isEmpty ? nil : facts
+            since = waiting.thinking
+        } else if thought || !runs.isEmpty {
+            let used = runs.isEmpty ? nil : "used \(runs.count) \(runs.count == 1 ? "tool" : "tools")"
+            if thought {
+                let time = message.thinkingTime.map { "Thought for \(Format.seconds($0))" } ?? "Thought"
+                verb = [time, used].compactMap { $0 }.joined(separator: " and ")
+            } else {
+                verb = "Used \(runs.count) \(runs.count == 1 ? "tool" : "tools")"
+            }
+            facts = message.reasoningTokens.map { "\(Format.count($0)) tokens" }
             since = nil
         } else {
             return nil

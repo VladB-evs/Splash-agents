@@ -123,6 +123,10 @@ class PackageAppTests(unittest.TestCase):
                 "LSMinimumSystemVersion": "26.4",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
                 "NSHighResolutionCapable": True,
+                "NSMicrophoneUsageDescription": "Splash listens in voice chat, dictation and meetings. "
+                "The sound stays on this Mac.",
+                "NSAudioCaptureUsageDescription": "Splash records the computer audio of a meeting. "
+                "The sound stays on this Mac.",
                 "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
                 "NSHumanReadableCopyright": "Copyright © Inco AI",
                 "SUFeedURL": "https://github.com/incoai/splash/releases/latest/"
@@ -366,6 +370,14 @@ class PackageAppTests(unittest.TestCase):
                 ["codesign", "--verify", "--strict", "python/lib/x.so"],
                 ["codesign", "--verify", "--deep", "--strict", "--verbose=2", "APP"],
             ],
+        )
+
+    def test_development_signing_is_as_ad_hoc_signing(self):
+        identity = "Apple Development: Test (TEAM)"
+        command = package_app.codesign_command("Splash.app", identity)
+        self.assertEqual(
+            command,
+            ["codesign", "--force", "--sign", identity, "--timestamp=none", "Splash.app"],
         )
 
     def test_identity_signing_has_hardened_runtime_and_timestamp(self):

@@ -16,6 +16,21 @@ enum Preference {
     static let sidebar = "sidebar"
     /// The reasoning effort chosen for each model, by its ID; none for its default.
     static let efforts = "efforts"
+    /// The voice chat's voice, how fast it speaks, and whether the model thinks before it answers.
+    static let voice = "voice"
+    /// The Kokoro voice to go back to from another model.
+    static let kokoroVoice = "kokoroVoice"
+    static let voiceSpeed = "voiceSpeed"
+    static let voiceThinks = "voiceThinks"
+    /// Whether the dictation shortcut works, whether the words are cleaned, and the shortcut.
+    static let dictation = "dictation"
+    static let dictationCleanup = "dictationCleanup"
+    static let dictationShortcut = "dictationShortcut"
+    static let dictationHolds = "dictationHolds"
+    static let dictationStyles = "dictationStyles"
+    static let dictationOthers = "dictationOtherApps"
+    static let dictationWords = "dictationWords"
+    static let dictationIgnored = "dictationIgnored"
     /// The launch options set, by flag (`ServeSettings`).
     static let launchOptions = "launchOptions"
     /// The server and the download the app runs (`ChildRecord`), kept until they exit, to stop

@@ -18,8 +18,39 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     var reasoningTokens: Int?
     var error: String?
     var stopped: Bool?
+    /// The rounds of tool calls before `text`.
+    var steps: [ToolStep]?
+    /// The agent that answered, where it isn't Splash.
+    var agent: String?
 
-    var isEmpty: Bool { text.isEmpty && reasoning.isEmpty }
+    var isEmpty: Bool { text.isEmpty && reasoning.isEmpty && steps == nil }
+}
+
+/// What the model said, and the tools it then called, before it went on.
+struct ToolStep: Codable, Equatable, Sendable {
+    var text = ""
+    var reasoning = ""
+    var runs: [ToolRun]
+}
+
+struct ToolRun: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var arguments: String
+    /// What the chat shows in the tool's place.
+    var title: String
+    /// Nil while the tool runs, or where the app quit as it ran.
+    var result: String?
+    var failed = false
+
+    init(_ call: ToolCall, title: String, result: String? = nil, failed: Bool = false) {
+        id = call.id
+        name = call.name
+        arguments = call.arguments
+        self.title = title
+        self.result = result
+        self.failed = failed
+    }
 }
 
 /// A file attached to a message, kept in the attachments folder rather than in the conversation's JSON.
@@ -64,6 +95,8 @@ struct Conversation: Codable, Identifiable, Equatable {
     var updated = Date.now
     var messages: [ChatMessage] = []
     var pinned: Date?
+    /// The agent the chat is with; nil for Splash.
+    var agent: UUID?
 
     var attachmentFiles: [String] { messages.flatMap { ($0.attachments ?? []).map(\.file) } }
 }
@@ -73,10 +106,15 @@ struct ChatTarget: Equatable, Sendable {
     let url: URL
     let model: String
     let acceptsImages: Bool
-    let effort: String
+    var effort: String
     /// Tokens.
     var context: Int?
     var apiKey: String?
+    /// The agent's, sent ahead of the chat.
+    var instructions = ""
+    var tools: [ToolSpec] = []
+    /// The name a reply carries; nil for Splash.
+    var agent: String?
 }
 
 /// The conversations, one JSON file each, and the one request under way.
@@ -120,6 +158,18 @@ final class ChatStore {
 
     /// The conversation whose request is under way; a new chat's is not in `conversations` yet.
     var streaming: UUID? { reply?.conversation }
+
+    /// The agent the next new chat is with.
+    var newAgent: UUID?
+    /// Runs a tool the model called, and names it; nil where no tools are offered.
+    @ObservationIgnored var toolbox: Toolbox?
+
+    struct Toolbox {
+        let title: @MainActor (ToolCall, _ agent: UUID?) -> String
+        let independent: @MainActor (ToolCall, _ agent: UUID?) -> Bool
+        let run: @MainActor (ToolCall, _ agent: UUID?, ChatTarget, _ progress: @escaping @MainActor (String) -> Void) async
+            -> (text: String, failed: Bool)
+    }
 
     /// Whether the request under way is the open chat's.
     var answering: Bool {
@@ -208,9 +258,14 @@ final class ChatStore {
         }
     }
 
+    /// With the agent of the open chat.
     func newChat() {
+        newAgent = agent
         selection = nil
     }
+
+    /// The agent of the open chat, or of the next new one.
+    var agent: UUID? { selection == nil ? newAgent : current?.agent }
 
     func delete(_ ids: Set<UUID>) {
         if let streaming, ids.contains(streaming) { stop() }
@@ -224,7 +279,10 @@ final class ChatStore {
             removed.forEach { try? FileManager.default.removeItem(at: $0) }
             writeAll()
         }
-        if let selection, ids.contains(selection) { self.selection = nil }
+        if let selection, ids.contains(selection) {
+            newAgent = deleted.first { $0.id == selection }?.agent
+            self.selection = nil
+        }
     }
 
     func rename(_ id: UUID, to title: String) {
@@ -251,14 +309,17 @@ final class ChatStore {
     }
 
     /// Sends to the open conversation or a new one. `shown` tells the composer to give the message up; `refused` gives it back.
-    func send(_ text: String, attachments: [Attachment], to server: ChatTarget,
+    /// `begun` is the answer to the same message, asked for ahead.
+    func send(_ text: String, attachments: [Attachment], to server: ChatTarget, in chat: UUID?? = nil, with agent: UUID? = nil,
+              begun: ChatClient.Begun? = nil,
               refused: @escaping (Refused) -> Void = { _ in }, shown: @escaping () -> Void = {}) {
         guard streaming == nil else { return }
-        let open = current
-        var conversation = open ?? Conversation()
+        // A voice chat names its own chat, which need not be the open one.
+        let open = chat.map { id in conversations.first { $0.id == id } } ?? current
+        var conversation = open ?? Conversation(agent: chat == nil ? newAgent : agent)
         if conversation.title.isEmpty { conversation.title = Self.firstLine(text, attachments: attachments) }
         conversation.messages.append(ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments))
-        stream(conversation, new: open == nil, to: server, shown: shown) { reason in
+        stream(conversation, new: open == nil, to: server, begun: begun, shown: shown) { reason in
             if let open {
                 refused(Refused(text: text, attachments: attachments, reason: reason, conversation: open.id))
             } else if let reason {
@@ -311,10 +372,11 @@ final class ChatStore {
 
     /// A request that ends before `keep` leaves every chat as it was and calls `back` with the reason, nil for a stop.
     private func stream(_ conversation: Conversation, new: Bool, to server: ChatTarget, instead previous: ChatMessage? = nil,
+                        begun: ChatClient.Begun? = nil,
                         shown: @escaping () -> Void = {}, back: @escaping (String?) -> Void) {
         var conversation = conversation
         let history = conversation.messages
-        var answer = ChatMessage(role: .assistant, text: "", model: server.model)
+        var answer = ChatMessage(role: .assistant, text: "", model: server.model, agent: server.agent)
         conversation.messages.append(answer)
         pending = Pending(conversation: conversation, ask: new ? .first : previous == nil ? .later : .again, shown: shown)
         if !new { shown() }
@@ -326,30 +388,77 @@ final class ChatStore {
             var thinking: Date?
             var read: Double?
             do {
-                let deltas = try await ChatClient.reply(to: history, with: server, files: files)
-                if previous == nil, !Task.isCancelled { self?.keep() }
-                for try await delta in deltas {
-                    if Task.isCancelled { break }
-                    if !delta.reasoning.isEmpty, thinking == nil {
-                        thinking = .now
-                        reply.live.thinking = thinking
+                var accepted = false
+                var rounds = 0
+                while !Task.isCancelled {
+                    let deltas = if let begun, answer.steps == nil {
+                        try await withTaskCancellationHandler { try await begun.value } onCancel: { begun.cancel() }
+                    } else {
+                        try await ChatClient.reply(to: answer.steps == nil ? history : history + [answer], with: server, files: files)
                     }
-                    if !delta.text.isEmpty, answer.text.isEmpty, let thinking {
-                        answer.thinkingTime = Date.now.timeIntervalSince(thinking)
+                    if previous == nil, !accepted, !Task.isCancelled { self?.keep() }
+                    accepted = true
+                    var calls = ToolCalls()
+                    var cut = false
+                    for try await delta in deltas {
+                        if Task.isCancelled { break }
+                        if !delta.reasoning.isEmpty, thinking == nil {
+                            thinking = .now
+                            reply.live.thinking = thinking
+                        }
+                        if !delta.text.isEmpty, answer.text.isEmpty, let thinking, answer.thinkingTime == nil {
+                            answer.thinkingTime = Date.now.timeIntervalSince(thinking)
+                        }
+                        answer.reasoning += delta.reasoning
+                        answer.text += delta.text
+                        answer.tokensPerSecond = delta.tokensPerSecond ?? answer.tokensPerSecond
+                        answer.reasoningTokens = delta.reasoningTokens ?? answer.reasoningTokens
+                        read = delta.read ?? read
+                        calls.add(delta.calls)
+                        if delta.cut { cut = true }
+                        if cut { answer.error = "The reply reached the end of the model’s context." }
+                        if !answer.isEmpty { self?.keep() }
+                        // Not a redraw per token: page.js evens out the pace.
+                        if ContinuousClock.now - drawn > .milliseconds(50) {
+                            drawn = .now
+                            reply.live.read = read
+                            reply.message = answer
+                        }
                     }
-                    answer.reasoning += delta.reasoning
-                    answer.text += delta.text
-                    answer.tokensPerSecond = delta.tokensPerSecond ?? answer.tokensPerSecond
-                    answer.reasoningTokens = delta.reasoningTokens ?? answer.reasoningTokens
-                    read = delta.read ?? read
-                    if delta.cut { answer.error = "The reply reached the end of the model’s context." }
-                    if !answer.isEmpty { self?.keep() }
-                    // Not a redraw per token: page.js evens out the pace.
-                    if ContinuousClock.now - drawn > .milliseconds(50) {
-                        drawn = .now
-                        reply.live.read = read
-                        reply.message = answer
+                    // A call cut short is never run.
+                    guard !cut, !Task.isCancelled, !calls.all.isEmpty, let toolbox = self?.toolbox else { break }
+                    rounds += 1
+                    guard rounds <= AgentHub.rounds else {
+                        answer.error = "The reply used too many tools and was stopped."
+                        break
                     }
+                    // The round's words move into its step, so that the next round starts empty.
+                    var step = ToolStep(text: answer.text, reasoning: answer.reasoning,
+                                        runs: calls.all.map { ToolRun($0, title: toolbox.title($0, conversation.agent)) })
+                    answer.text = ""
+                    answer.reasoning = ""
+                    read = nil
+                    reply.live.read = nil
+                    let index = answer.steps?.count ?? 0
+                    answer.steps = (answer.steps ?? []) + [step]
+                    self?.keep()
+                    reply.message = answer
+                    let titles = step.runs.map(\.title)
+                    await ToolRound.run(calls.all, independent: { toolbox.independent($0, conversation.agent) }) { position, call in
+                        if Task.isCancelled { return (text: "The user stopped the reply.", failed: true) }
+                        return await toolbox.run(call, conversation.agent, server) { doing in
+                            reply.message.steps?[index].runs[position].title = "\(titles[position]) · \(doing)"
+                        }
+                    } done: { position, result in
+                        step.runs[position].result = result.text
+                        step.runs[position].failed = result.failed
+                        answer.steps?[index] = step
+                        reply.message.steps?[index].runs[position] = step.runs[position]
+                    }
+                    // Kept as it would be read if the app ended now.
+                    var soFar = answer
+                    soFar.error = "The reply was interrupted."
+                    self?.finish(soFar, in: conversation.id)
                 }
             } catch {
                 if !Task.isCancelled { answer.error = error.localizedDescription }
@@ -442,14 +551,25 @@ final class ChatStore {
 }
 
 enum ChatClient {
+    /// A reply asked for before its message is sent. It stops once nothing holds it.
+    typealias Begun = Task<AsyncThrowingStream<Delta, Error>, any Error>
+
     struct Delta: Equatable {
         var text = ""
         var reasoning = ""
         var tokensPerSecond: Double?
+        var calls: [CallPart] = []
         var cut = false
         /// From 0 to 1, while the model reads the prompt.
         var read: Double?
         var reasoningTokens: Int?
+
+        struct CallPart: Equatable {
+            var index = 0
+            var id = ""
+            var name = ""
+            var arguments = ""
+        }
     }
 
     enum Event: Equatable {
@@ -480,7 +600,8 @@ enum ChatClient {
 
     static func countRequest(_ messages: [ChatMessage], with server: ChatTarget, files: URL) throws -> URLRequest {
         let json = try JSONSerialization.data(withJSONObject: prompt(messages, effort: server.effort, vision: server.acceptsImages,
-                                                                     files: files))
+                                                                     files: files, instructions: server.instructions,
+                                                                     tools: server.tools), options: .sortedKeys)
         return request("v1/chat/completions/count_tokens", json, to: server, timeout: 30)
     }
 
@@ -496,7 +617,8 @@ enum ChatClient {
 
     /// Returns once the server has taken the request, with status 200: a later error comes as an event of the stream (`parse`).
     static func reply(to messages: [ChatMessage], with server: ChatTarget, files: URL) async throws -> AsyncThrowingStream<Delta, Error> {
-        let json = try body(messages, effort: server.effort, vision: server.acceptsImages, files: files)
+        let json = try body(messages, effort: server.effort, vision: server.acceptsImages, files: files,
+                            instructions: server.instructions, tools: server.tools)
         let (bytes, response) = try await URLSession.shared.bytes(for: request("v1/chat/completions", json, to: server, timeout: 3600))
         if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 {
             var data = Data()
@@ -521,6 +643,16 @@ enum ChatClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Has the server read what comes before the next message, so that its answer starts sooner.
+    static func warm(_ server: ChatTarget, history: [ChatMessage] = [], files: URL, session: URLSession = .shared) async throws {
+        var body = prompt(history + [ChatMessage(role: .user, text: "Hi")], effort: server.effort, vision: server.acceptsImages,
+                          files: files, instructions: server.instructions, tools: server.tools)
+        body["max_tokens"] = 1
+        body["priority"] = "background"
+        let json = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+        _ = try await session.data(for: request("v1/chat/completions", json, to: server, timeout: 120))
     }
 
     /// Nil where the reply holds no title or was cut short.
@@ -562,17 +694,34 @@ enum ChatClient {
         return line.isEmpty ? nil : String(line.prefix(80))
     }
 
-    static func body(_ messages: [ChatMessage], effort: String, vision: Bool, files: URL) throws -> Data {
-        var body = prompt(messages, effort: effort, vision: vision, files: files)
+    static func body(_ messages: [ChatMessage], effort: String, vision: Bool, files: URL,
+                     instructions: String = "", tools: [ToolSpec] = []) throws -> Data {
+        var body = prompt(messages, effort: effort, vision: vision, files: files, instructions: instructions, tools: tools)
         body["stream"] = true
         body["stream_options"] = ["include_usage": true]
         body["return_progress"] = true
-        return try JSONSerialization.data(withJSONObject: body)
+        // Always in one order: the server reuses a prompt only up to its first change, and the tools come first in it.
+        return try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
     }
 
     /// Attachments go as data URLs, or as a note for a model without `vision`; empty answers are left out.
-    private static func prompt(_ messages: [ChatMessage], effort: String, vision: Bool, files: URL) -> [String: Any] {
-        let wire: [[String: Any]] = messages.compactMap { message in
+    private static func prompt(_ messages: [ChatMessage], effort: String, vision: Bool, files: URL,
+                               instructions: String, tools: [ToolSpec]) -> [String: Any] {
+        var wire: [[String: Any]] = messages.flatMap { message -> [[String: Any]] in
+            guard let steps = message.steps else { return turn(message).map { [$0] } ?? [] }
+            var turns = steps.flatMap { step -> [[String: Any]] in
+                let calls: [[String: Any]] = step.runs.map {
+                    ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments]]
+                }
+                return [["role": "assistant", "content": step.text, "reasoning_content": step.reasoning, "tool_calls": calls]]
+                    + step.runs.map { ["role": "tool", "tool_call_id": $0.id, "content": $0.result ?? "The tool did not finish."] }
+            }
+            if !message.text.isEmpty || !message.reasoning.isEmpty {
+                turns.append(["role": "assistant", "content": message.text, "reasoning_content": message.reasoning])
+            }
+            return turns
+        }
+        func turn(_ message: ChatMessage) -> [String: Any]? {
             let attachments = message.attachments ?? []
             switch message.role {
             case .user where !attachments.isEmpty && vision:
@@ -596,7 +745,9 @@ enum ChatClient {
                 return ["role": "assistant", "content": message.text, "reasoning_content": message.reasoning]
             }
         }
+        if !instructions.isEmpty { wire.insert(["role": "system", "content": instructions], at: 0) }
         var body: [String: Any] = ["messages": wire]
+        if !tools.isEmpty { body["tools"] = tools.map(\.wire) }
         if !effort.isEmpty { body["reasoning_effort"] = effort }
         return body
     }
@@ -608,7 +759,17 @@ enum ChatClient {
         if payload == "[DONE]" { return .done }
         struct Chunk: Decodable {
             struct Choice: Decodable {
-                struct Content: Decodable { let content: String?; let reasoning_content: String? }
+                struct Content: Decodable {
+                    struct Call: Decodable {
+                        struct Function: Decodable { let name: String?; let arguments: String? }
+                        let index: Int?
+                        let id: String?
+                        let function: Function?
+                    }
+                    let content: String?
+                    let reasoning_content: String?
+                    let tool_calls: [Call]?
+                }
                 let delta: Content?
                 let finish_reason: String?
             }
@@ -632,8 +793,12 @@ enum ChatClient {
         if let error = chunk.error { throw Failure(errorDescription: error.message) }
         let choice = chunk.choices?.first
         let progress = chunk.prompt_progress.flatMap { $0.total > 0 ? min(Double($0.processed) / Double($0.total), 1) : nil }
+        let calls = (choice?.delta?.tool_calls ?? []).map {
+            Delta.CallPart(index: $0.index ?? 0, id: $0.id ?? "", name: $0.function?.name ?? "",
+                           arguments: $0.function?.arguments ?? "")
+        }
         return .delta(Delta(text: choice?.delta?.content ?? "", reasoning: choice?.delta?.reasoning_content ?? "",
-                            tokensPerSecond: chunk.metrics?.request_latency?.stream_tokens_per_second,
+                            tokensPerSecond: chunk.metrics?.request_latency?.stream_tokens_per_second, calls: calls,
                             cut: choice?.finish_reason == "length", read: progress,
                             reasoningTokens: chunk.usage?.completion_tokens_details?.reasoning_tokens))
     }

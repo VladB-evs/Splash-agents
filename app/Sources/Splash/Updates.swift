@@ -16,7 +16,11 @@ final class Updates {
             .sink { [weak self] canCheck in MainActor.assumeIsolated { self?.canCheck = canCheck } }
     }
 
+    /// This build adds agents and MCP to Splash: an update from Splash's own releases would replace it.
+    private static let ownBuild = true
+
     func start() {
+        guard !Self.ownBuild else { return }
         guard Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil else { return }
         controller.startUpdater()
     }

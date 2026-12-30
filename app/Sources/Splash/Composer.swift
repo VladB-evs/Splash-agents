@@ -265,11 +265,17 @@ struct Composer: View {
                 }
                 .font(.system(size: 12))
             }
+            if let approval = state.hub.approval {
+                ApprovalCard(approval: approval)
+            }
+            if !state.memoryOffers.isEmpty {
+                MemoryCard()
+            }
             if !draft.attachments.isEmpty {
                 Attachments(draft: draft, held: held)
             }
             ComposerField(text: $draft.text, chat: state.chats.selection, shows: { draft.field = $0 }, held: held,
-                          placeholder: "Message Splash", submit: state.sendDraft, cancel: stop, acceptsImages: images && !held,
+                          placeholder: "Message \(state.hub.agent(state.chats.agent).name)", submit: state.sendDraft, cancel: stop, acceptsImages: images && !held,
                           attach: { draft.attach($0, unreadable: $1) }, attachPDFs: { draft.attach(pdfs: $0) })
                 .alignmentGuide(.composerPlain) { $0[.top] - Self.inset }
             HStack(spacing: 6) {
@@ -287,6 +293,11 @@ struct Composer: View {
                         .transition(Motion.comingAndGoing)
                 }
                 EffortMenu()
+                Button { state.startVoice() } label: { Image(systemName: "mic") }
+                    .foregroundStyle(.secondary)
+                    .disabled(state.awaitingModel || !(state.server.answers || state.mustLoad(for: state.chats.agent)))
+                    .help("Start a Voice Chat")
+                    .accessibilityLabel("Start a Voice Chat")
                 Button { if streaming { state.chats.stop() } else { state.sendDraft() } } label: {
                     Image(systemName: streaming ? "stop.fill" : "arrow.up")
                         .font(.system(size: streaming ? 10 : 13, weight: streaming ? .bold : .semibold))
@@ -311,7 +322,9 @@ struct Composer: View {
         .shadow(color: .black.opacity(0.06), radius: 14, y: 4)
         .alignmentGuide(.composerTop) { $0[.top] }
         // Contents and height change at once, whatever else animates.
-        .transaction(value: Contents(text: draft.text, attachments: draft.attachments.map(\.id), notice: notice)) {
+        .transaction(value: Contents(text: draft.text, attachments: draft.attachments.map(\.id), notice: notice,
+                                     approval: state.hub.approval?.id,
+                                     offers: state.memoryOffers.map(\.id))) {
             $0.animation = nil
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.image, .pdf], allowsMultipleSelection: true) { result in
@@ -334,6 +347,8 @@ struct Composer: View {
         let text: String
         let attachments: [UUID]
         let notice: String?
+        let approval: UUID?
+        let offers: [UUID]
     }
 
     private var streaming: Bool { state.chats.answering }
@@ -345,7 +360,7 @@ struct Composer: View {
     }
 
     private var help: String {
-        if !state.server.answers { return "Available once a model is running" }
+        if !state.server.answers && !state.mustLoad(for: state.chats.agent) { return "Available once a model is running" }
         if draft.attaching > 0 { return "Reading the attachments…" }
         if let streaming = state.chats.streaming, streaming != state.chats.selection {
             let title = state.chats.conversations.first { $0.id == streaming }?.title ?? ""
@@ -421,12 +436,15 @@ private struct EngineSlot: View {
 
     var body: some View {
         let server = state.server
+        let own = state.model(for: state.chats.agent)
+        // The chat's model, where it has yet to start.
+        let waiting = state.mustLoad(for: state.chats.agent) && server.next == nil ? own : nil
         let name = server.model.map(state.displayName(of:)) ?? ""
-        let words = switch server.phase {
+        let words = if let waiting { "\(state.displayName(of: waiting)) · loads when you send" } else { switch server.phase {
         case .ready where !server.recovering: name
         case .stopped: state.installed.isEmpty ? "No model on this Mac" : "No model running"
         default: state.status
-        }
+        } }
         let mark = StatusMark(look: state.serverStatus.look, since: server.since, size: 12)
         if !state.installed.contains(where: { state.canStart($0.id) }) {
             Button { state.section = .server } label: {
@@ -444,8 +462,8 @@ private struct EngineSlot: View {
                 PopupItem(id: model.id, title: state.displayName(of: model.id), disabled: !state.canStart(model.id))
             }
             PopupMenu(header: "Model", items: models + [PopupItem(id: "", title: "Manage Models…", separated: true)],
-                      chosen: state.checkedModel, above: true) { choice in
-                if choice.isEmpty { state.section = .server } else { state.choose(choice) }
+                      chosen: own, above: true) { choice in
+                if choice.isEmpty { state.section = .server } else { state.pick(choice) }
             } label: {
                 HStack(spacing: 6) {
                     mark
@@ -464,6 +482,43 @@ private struct EngineSlot: View {
             .help("Start or Switch Models")
             .accessibilityLabel("Model")
             .accessibilityValue(words)
+        }
+    }
+}
+
+/// Asks before a tool of an MCP server runs, or before Splash creates or changes an agent.
+struct ApprovalCard: View {
+    @Environment(AppState.self) private var state
+    let approval: AgentHub.Approval
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(approval.newAgent.map { "\(approval.agent) wants to create the agent “\($0)”" }
+                 ?? approval.editedAgent.map { "\(approval.agent) wants to change the agent “\($0)”" }
+                 ?? "\(approval.agent) wants to use \(approval.tool) from \(approval.server)")
+                .font(.callout.weight(.medium))
+            ScrollView {
+                Text(approval.arguments.isEmpty ? "No arguments" : approval.arguments)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 90)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Deny") { state.hub.decide(.deny) }
+                Spacer()
+                if approval.newAgent == nil && approval.editedAgent == nil {
+                    Button("Always Allow") { state.hub.decide(.always) }
+                }
+                Button(approval.newAgent != nil ? "Create Agent" : approval.editedAgent != nil ? "Save Changes" : "Allow Once") {
+                    state.hub.decide(.once)
+                }
+                    .buttonStyle(.borderedProminent)
+            }
+            .buttonStyle(.bordered)
+            Divider()
         }
     }
 }

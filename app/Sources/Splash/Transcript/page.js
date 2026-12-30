@@ -246,23 +246,6 @@ const page = (() => {
     element.written = text;
   }
 
-  // What a line shows of the thinking while the model thinks, in a few rows at the line's end: of a
-  // long thought, its last lines alone, from a line's start, so that each token lays out a few
-  // lines and not all of it.
-  function latest(text) {
-    if (text.length <= 2000) return text;
-    const start = text.indexOf('\n', text.length - 2000);
-    return text.slice(start === -1 ? text.length - 2000 : start + 1);
-  }
-
-  // Marks the line of each thinking `measure` is given tall while its text is taller than the
-  // 96 px it shows (page.css), which then fades at the top: measured by the observer, after the
-  // layout the frame does anyway.
-  const tall = new ResizeObserver(entries => {
-    for (const entry of entries) entry.target.closest('.line')?.classList.toggle('tall', entry.contentRect.height > 96);
-  });
-  const measure = text => tall.observe(text);
-
   // How tall the messages of `content` might be, for those never drawn yet: the room a long
   // conversation's messages off the screen keep (transcript.css, content-visibility), so that the
   // scroller is about as long as the conversation before the reader has seen all of it. The
@@ -310,5 +293,5 @@ const page = (() => {
     element.tick = setTimeout(() => element.isConnected && count(element, since, show), 1000 - elapsed % 1000);
   }
 
-  return {post, setup, copy, follower, paced, write, latest, measure, estimator, count};
+  return {post, setup, copy, follower, paced, write, estimator, count};
 })();

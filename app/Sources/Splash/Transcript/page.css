@@ -263,26 +263,6 @@ button {
   overflow: hidden;
 }
 
-/* The model's thinking, set apart by a rule at its side as quotes are (markdown.css). */
-.reasoning {
-  margin-top: 8px;
-  font-size: 13px;
-  line-height: 16px;
-  color: var(--secondary);
-  white-space: pre-wrap;
-}
-
-/* While the model thinks, its latest lines, faded at the top, as they fold too. */
-.line.latest .text {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  max-height: 96px;
-  overflow: hidden;
-}
-
-.line.latest.tall .text { mask-image: linear-gradient(transparent, black 28px); }
-
 /* Why something stopped short: the warning sign and a sentence. */
 .error {
   display: flex;

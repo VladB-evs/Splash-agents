@@ -374,10 +374,10 @@ extension ChatScreenTests {
                 for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] { place.insert((y + dy) * wide + x + dx) }
             }
         }
-        // Within the point the toolbar rounds to.
+        // The title's text starts past a gap of 1, the stack's 8 and the menu's 8. Within the point the toolbar rounds to.
         let scale = CGFloat(wide) / Self.toolbarPart.width, from = CGFloat(first) / scale
-        let divider = sidebarWidth - Self.toolbarPart.minX
-        #expect(place.count > 500 && abs(from - divider) <= 1, "the title, once still, from \(from), the divider at \(divider)")
+        let start = sidebarWidth - Self.toolbarPart.minX + 1 + 8 + 8
+        #expect(place.count > 500 && abs(from - start) <= 1, "the title, once still, from \(from), not \(start)")
         func astray(_ picture: NSBitmapImageRep) -> Int {
             let color = Self.colors(of: picture)
             return (0..<high).reduce(0) { count, y in
@@ -781,6 +781,7 @@ extension ChatScreenTests {
         try JSONEncoder().encode(conversation).write(to: fake.chats.appending(path: "\(conversation.id.uuidString).json"))
         let state = try await ServerScreenTests.launchedWithModels(fake)
         defer { state.quit() }
+        state.showsSidebar = true
         state.chats.selection = conversation.id
         /// The title's dark pixels in the toolbar past the Chat's switch, and where they start, in points.
         func title(in window: NSWindow) async throws -> (ink: Int, start: CGFloat) {
@@ -857,8 +858,8 @@ extension ChatScreenTests {
         let withSidebar = try await shown()
         state.toggleSidebar()
         let withoutSidebar = try await shown()
-        #expect(withSidebar.count == 5 && withSidebar.allSatisfy { $0 }, "with the sidebar: \(withSidebar)")
-        #expect(withoutSidebar.count == 5 && withoutSidebar.allSatisfy { $0 }, "without the sidebar: \(withoutSidebar)")
+        #expect(withSidebar.count == 3 && withSidebar.allSatisfy { $0 }, "with the sidebar: \(withSidebar)")
+        #expect(withoutSidebar.count == 3 && withoutSidebar.allSatisfy { $0 }, "without the sidebar: \(withoutSidebar)")
     }
 }
 

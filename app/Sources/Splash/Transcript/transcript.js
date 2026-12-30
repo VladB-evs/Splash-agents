@@ -32,7 +32,7 @@ const transcript = (() => {
   const replyMarkup =
     '<div class="line"><button type="button" class="hover toggle"><span class="glyph chevron"></span>' +
     '<span class="verb"></span><span class="facts"></span></button>' +
-    '<div class="thought"><div class="fold"><div class="reasoning"><div class="text"><div></div></div></div></div></div></div>' +
+    '<div class="thought"><div class="fold"><div class="reasoning"><div class="activity"></div></div></div></div></div>' +
     '<div class="markdown"></div>' +
     '<p class="error"><span class="glyph warning"></span><span class="message"></span></p>' +
     '<div class="actions"><button type="button" class="hover copy-reply" title="Copy" aria-label="Copy Reply">' + markdown.copyGlyphs +
@@ -50,7 +50,6 @@ const transcript = (() => {
       follow.keep(element);
       view = {element, message: null, shown: null};
       if (message.role !== 'user') {
-        page.measure(element.querySelector('.text > div'));
         view.pace = page.paced(shown => drawTexts(view, shown));
       }
       views.set(message.id, view);
@@ -66,13 +65,16 @@ const transcript = (() => {
 
   function same(a, b) {
     return a !== null && a.text === b.text && a.reasoning === b.reasoning && a.error === b.error && a.live === b.live &&
-      a.details === b.details && a.line?.verb === b.line?.verb && a.line?.facts === b.line?.facts &&
+      a.details === b.details && sameTools(a, b) && a.line?.verb === b.line?.verb && a.line?.facts === b.line?.facts &&
       a.line?.since === b.line?.since && sameAttachments(a, b);
   }
 
   const sameAttachments = (a, b) => a.images.length === b.images.length && a.images.every((image, index) => image === b.images[index]) &&
     a.documents.length === b.documents.length &&
     a.documents.every((pdf, index) => pdf.name === b.documents[index].name && pdf.details === b.documents[index].details);
+
+  const sameTools = (a, b) => (a.tools?.length ?? 0) === (b.tools?.length ?? 0) &&
+    (a.tools ?? []).every((tool, index) => tool.state === b.tools[index].state && tool.detail === b.tools[index].detail && tool.thought === b.tools[index].thought);
 
   // A PDF the user attached: its glyph, name, and its pages and size.
   function documentChip(pdf) {
@@ -133,24 +135,23 @@ const transcript = (() => {
     drawThought(view);
   }
 
-  // The line over a reply: its verb while it waits, which shows half a second into the wait;
-  // what the thinking took after. It opens to the thinking, of which it shows the latest lines
-  // while the model thinks, unless the reader opened it: said while it is open alone, so that a
-  // thought that folds, as when the answer starts, folds from what it showed.
+  // The line over a reply: what the model does now while it works, then what it did. It opens to
+  // the thinking and the tools in their order, which scroll. While the model thinks it shows a few
+  // rows of them, unless the reader opened or closed it.
   function drawLine(view) {
     const {element, message} = view;
     const line = element.querySelector('.line');
     line.hidden = message.line === null;
     if (message.line === null) return page.count(line, null);
-    const reasoned = message.reasoning !== '';
-    const thinking = message.live && message.text === '' && reasoned;
-    const open = reasoned && (expanded.get(message.id) ?? thinking);
-    line.classList.toggle('waiting', message.live && !reasoned);
-    line.classList.toggle('reasoned', reasoned);
+    const worked = message.reasoning !== '' || (message.tools?.length ?? 0) > 0;
+    const working = message.live && message.text === '' && worked;
+    const open = worked && (expanded.get(message.id) ?? working);
+    line.classList.toggle('waiting', message.live && !worked);
+    line.classList.toggle('reasoned', worked);
     line.classList.toggle('open', open);
-    if (open) line.classList.toggle('latest', thinking && !expanded.has(message.id));
+    if (open) line.classList.toggle('preview', working && !expanded.has(message.id));
     const toggle = line.querySelector('.toggle');
-    if (reasoned) toggle.setAttribute('aria-expanded', open);
+    if (worked) toggle.setAttribute('aria-expanded', open);
     else toggle.removeAttribute('aria-expanded');
     line.querySelector('.verb').textContent = message.line.verb;
     if (message.line.since === null) facts(line, message.line.facts);
@@ -158,13 +159,35 @@ const transcript = (() => {
     drawThought(view);
   }
 
-  // The thinking a line opens to, drawn while it shows: its latest lines or all of it, as the line
-  // says. A thought folded keeps what it showed as it folds.
+  // What a line opens to, drawn while it shows: each tool after the thinking that led to it, then
+  // the thinking since. Scrolled to its end, it stays there as the reply streams. A tool that is
+  // open stays so.
   function drawThought(view) {
     const line = view.element.querySelector('.line');
     if (view.shown === null || !line.classList.contains('open')) return;
-    const reasoning = view.shown.reasoning;
-    page.write(line.querySelector('.text > div'), line.classList.contains('latest') ? page.latest(reasoning) : reasoning);
+    const box = line.querySelector('.activity');
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+    const items = (view.message.tools ?? []).flatMap(tool => tool.thought ? [{text: tool.thought}, {tool}] : [{tool}]);
+    if (view.shown.reasoning) items.push({text: view.shown.reasoning});
+    while (box.children.length > items.length) box.lastElementChild.remove();
+    items.forEach(({text, tool}, index) => {
+      const tag = tool ? 'DETAILS' : 'DIV';
+      let item = box.children[index];
+      if (item?.tagName !== tag) {
+        const made = document.createElement(tag);
+        if (tool) made.append(document.createElement('summary'), document.createElement('pre'));
+        else made.className = 'text';
+        if (item) item.replaceWith(made);
+        else box.append(made);
+        item = made;
+      }
+      if (!tool) return page.write(item, text);
+      item.className = tool.state;
+      item.firstChild.textContent = tool.state === 'running' ? `${tool.title}…` :
+        tool.state === 'failed' ? `${tool.title} · failed` : tool.title;
+      item.lastChild.textContent = tool.detail;
+    });
+    if (atEnd && view.message.live) box.scrollTop = box.scrollHeight;
   }
 
   function facts(line, words) {

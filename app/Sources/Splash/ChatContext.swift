@@ -110,6 +110,6 @@ extension ChatTarget {
     /// Whatever reasoning effort either asks for.
     func sameModel(as other: ChatTarget) -> Bool {
         url == other.url && model == other.model && acceptsImages == other.acceptsImages && context == other.context
-            && apiKey == other.apiKey
+            && apiKey == other.apiKey && instructions == other.instructions && tools == other.tools
     }
 }

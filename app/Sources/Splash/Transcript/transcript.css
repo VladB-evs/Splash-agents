@@ -80,3 +80,36 @@ main {
 
 #latest:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 #latest:active { background-image: linear-gradient(var(--quaternary), var(--quaternary)); }
+
+/* What the model did for a reply: its thinking and its tools, set apart by a rule at their side as
+   quotes are (markdown.css). */
+.activity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 16px;
+  color: var(--secondary);
+}
+
+.reasoning { margin-top: 8px; }
+.line.preview .activity { max-height: 96px; }
+.activity > * { flex: none; }
+.activity .text { white-space: pre-wrap; }
+.activity details { font-size: 12px; }
+.activity summary { cursor: default; user-select: none; }
+.activity .failed summary { color: var(--tertiary); }
+.activity .running summary { animation: appear var(--quick) both; color: var(--splash); }
+
+.activity pre {
+  max-height: 160px;
+  overflow: auto;
+  margin: 4px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--fill);
+  font: 11px/14px ui-monospace, monospace;
+  white-space: pre-wrap;
+}

@@ -3,27 +3,103 @@ import SwiftUI
 /// The composer's width: `main`'s max-width in page.css.
 private let column: CGFloat = 680
 
-/// The open conversation, the list of the others in a sidebar, and its title in the toolbar.
+/// The agents' sidebar beside the open conversation and its agent's settings, or beside the Server or the MCP servers.
 struct ChatScreen: View {
     @Environment(AppState.self) private var state
     @State private var renaming: Conversation?
     @State private var name = ""
     @State private var deletion: ChatDeletion?
-    /// The chats picked to delete; nil while the list doesn't pick.
-    @State private var picked: Set<UUID>?
     /// Kept while a new chat has no title, so that the next title starts in its place.
     @State private var titlePlace: TitlePlace?
+    /// The Meetings or Workflows tab minimized the sidebar.
+    @State private var minimized = false
+    /// Where the toolbar's items start after the sidebar's button; without the window's buttons, as in full screen, it is less.
+    @State private var toolbarStart: CGFloat = 128
 
     var body: some View {
         WithSidebar {
-            ChatList(picked: $picked, deletion: $deletion, actions: actions)
+            AgentSidebar(deletion: $deletion, actions: actions)
+        } rail: {
+            AgentSidebar(narrow: true, deletion: $deletion, actions: actions)
         } content: {
-            ConversationView()
+            VStack(spacing: 0) {
+                if let voice = state.voice, !state.voiceShows || state.showsPanel {
+                    VoiceBar(voice: voice)
+                }
+                switch state.section {
+                case .chat:
+                    // The agent's settings take the chat's place.
+                    if state.showsPanel {
+                        AgentPanel()
+                    } else if state.voiceShows, let voice = state.voice {
+                        VoiceView(voice: voice)
+                    } else {
+                        ConversationView()
+                    }
+                case .server: ServerView()
+                case .mcp: ServersPage()
+                case .memory: MemoryPage()
+                case .voice: VoicePage()
+                case .dictation: DictationPage()
+                case .terminal: TerminalPage()
+                case .meetings: MeetingsView()
+                case .workflows:
+                    ContentUnavailableView("Under Construction", systemImage: "hammer",
+                                           description: Text("Workflows are not ready."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
         }
-        // A terminal that shows keeps the keyboard.
-        .onAppear { if !state.terminalShows { state.draft.focus() } }
+        // One surface from the window's top, with one line under the whole toolbar.
+        // A page of Settings scrolls under the toolbar: a solid fill hides it there.
+        .overlay(alignment: .top) {
+            if state.section != .chat || state.showsPanel {
+                Color.clear.frame(height: 0).background(.background)
+            }
+        }
+        .toolbarLine()
+        // The meetings and the workflows need the room. After them the sidebar is as it was.
+        .onChange(of: state.section) { _, section in
+            if section == .meetings || section == .workflows {
+                guard state.showsSidebar else { return }
+                minimized = true
+                state.toggleSidebar()
+            } else if minimized {
+                minimized = false
+                if !state.showsSidebar { state.toggleSidebar() }
+            }
+        }
+        .background(.background)
         .toolbar {
-            if let open = state.chats.current, !open.messages.isEmpty {
+            // The pages of Settings.
+            if state.section.isSettings {
+                // The window's flexible space before the tabs and the one after them center the tabs between
+                // the toolbar's ends. What the sidebar takes more or less than the toolbar's start goes to one end.
+                let room = (state.showsSidebar ? sidebarWidth : railWidth) + 1 + toolbarMargin - toolbarStart
+                if room > 0 {
+                    ToolbarItem(placement: .navigation) {
+                        Color.clear.frame(width: room, height: 16).background(ToolbarProbe { toolbarStart = $0.x })
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+                ToolbarItem {
+                    Segments(selected: state.section, pick: { state.section = $0 }, segments: [
+                        .init(title: "Server", value: .server),
+                        .init(title: "MCP Servers", value: .mcp),
+                        .init(title: "Memory", value: .memory),
+                        .init(title: "Voice", value: .voice),
+                        .init(title: "Dictation", value: .dictation),
+                        .init(title: "Terminal and Logs", value: .terminal),
+                    ])
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarSpacer(.flexible)
+                if room < 0 {
+                    ToolbarItem { Color.clear.frame(width: -room, height: 16) }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+            }
+            if state.section == .chat, !state.showsPanel, let open = state.chats.current, !open.messages.isEmpty {
                 ToolbarItem(placement: .navigation) {
                     ChatTitle(conversation: open, place: $titlePlace) { actions(for: open) }
                 }
@@ -43,7 +119,6 @@ struct ChatScreen: View {
         ), presenting: deletion) { deletion in
             Button("Delete", role: .destructive) {
                 state.delete(deletion.ids)
-                if picked == deletion.ids { picked = nil } else { picked?.subtract(deletion.ids) }
             }
         } message: { deletion in
             Text(deletion.message)
@@ -76,8 +151,9 @@ private struct ChatTitle<Actions: View>: View {
         let window = place?.window ?? leastWindowWidth
         WholePoints {
             HStack(spacing: 8) {
-                Divider().frame(height: 16).accessibilityHidden(true)
-                menu.frame(maxWidth: min(360, window - sidebarWidth - 9 - toolbarEnd), alignment: .leading)
+                Color.clear.frame(width: 1, height: 16)
+                menu.frame(maxWidth: min(360, window - sidebarWidth - 9 - toolbarEnd),
+                           alignment: .leading)
             }
             .padding(.leading, before)
             .padding(.trailing, room - before)
@@ -119,8 +195,11 @@ struct TitlePlace: Equatable {
     let window: CGFloat
 }
 
-/// The width of the toolbar's end: a flexible space, the Server's button (267) and the terminal's (36), with gaps of 8.
-private let toolbarEnd: CGFloat = 8 + 267 + 8 + 36 + 8 + 8 + 8
+/// The width of the toolbar's end: a flexible space and the agent settings' button (36), with gaps of 8.
+private let toolbarEnd: CGFloat = 8 + 36 + 8 + 8
+
+/// What the toolbar leaves free at its end.
+private let toolbarMargin: CGFloat = 4
 
 /// The window's least width (`MainView`).
 private let leastWindowWidth: CGFloat = 800
@@ -253,173 +332,6 @@ struct ChatSection: Identifiable {
     }
 }
 
-private struct ChatList<Actions: View>: View {
-    @Environment(AppState.self) private var state
-    @Binding var picked: Set<UUID>?
-    @Binding var deletion: ChatDeletion?
-    @ViewBuilder let actions: (Conversation) -> Actions
-    @State private var query = ""
-    /// When the day groups were made; a new day makes them again.
-    @State private var today = Date.now
-
-    var body: some View {
-        let chats = state.chats
-        let shown = chats.matching(query)
-        VStack(spacing: 0) {
-            Button {
-                state.newChat()
-                state.draft.focus()
-            } label: {
-                Label("New Chat", systemImage: "plus")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
-            }
-            .buttonStyle(HoverStyle(padding: EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)))
-            .help("New Chat (⌘N)")
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search", text: $query, prompt: Text("Search"))
-                    .textFieldStyle(.plain)
-                    .onExitCommand { query = "" }
-                if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Clear Search")
-                    .accessibilityLabel("Clear Search")
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 7))
-            .padding(.horizontal, 10)
-            .padding(.bottom, 4)
-            if let picked {
-                picking(picked, shown: shown)
-            }
-            if shown.isEmpty {
-                empty
-            } else {
-                list(shown)
-            }
-        }
-        .background(.background.secondary)
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
-    }
-
-    private func picking(_ picked: Set<UUID>, shown: [Conversation]) -> some View {
-        let all = !shown.isEmpty && shown.allSatisfy { picked.contains($0.id) }
-        return HStack(spacing: 2) {
-            Button(all ? "Deselect All" : "Select All") { self.picked = all ? [] : Set(shown.map(\.id)) }
-                .disabled(shown.isEmpty)
-            Spacer()
-            Button("Delete") { deletion = ChatDeletion(shown.filter { picked.contains($0.id) }) }
-                .disabled(!shown.contains { picked.contains($0.id) })
-            Button("Done") { self.picked = nil }
-        }
-        .buttonStyle(.hover)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
-    }
-
-    private var empty: some View {
-        VStack(spacing: 4) {
-            Text(query.isEmpty ? "No Chats Yet" : "No Results for “\(query)”")
-                .font(.callout.weight(.medium))
-            Text(query.isEmpty ? "Chats show here once they have a message." : "Check the spelling or try a new search.")
-                .font(.caption)
-        }
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 20)
-        .padding(.top, 28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-
-    private func list(_ shown: [Conversation]) -> some View {
-        let chats = state.chats
-        let sections = ChatSection.of(shown, now: today)
-        // A lazy stack: a sidebar list lays every row out, and its rows are inset further.
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(sections) { section in
-                    Text(section.group.title)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.top, section.id == sections.first?.id ? 6 : 14)
-                        .padding(.bottom, 2)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(section.chats) { conversation in
-                        let id = conversation.id
-                        ChatRow(conversation: conversation, open: chats.selection == id, picked: picked.map { $0.contains(id) },
-                                answering: chats.streaming == id) {
-                            if picked == nil {
-                                chats.selection = id
-                                state.draft.focus()
-                            } else {
-                                picked?.formSymmetricDifference([id])
-                            }
-                        } actions: {
-                            actions(conversation)
-                            if picked == nil {
-                                Divider()
-                                Button("Select") { picked = [id] }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-        }
-        .animation(nil, value: sections.map { $0.chats.map(\.id) })
-    }
-}
-
-private struct ChatRow<Actions: View>: View {
-    let conversation: Conversation
-    let open: Bool
-    /// Whether it is picked; nil while the list doesn't pick.
-    let picked: Bool?
-    let answering: Bool
-    let choose: () -> Void
-    @ViewBuilder let actions: () -> Actions
-    @State private var hovering = false
-
-    var body: some View {
-        let more = picked == nil && hovering
-        Button(action: choose) {
-            HStack(spacing: 6) {
-                if let picked {
-                    Image(systemName: picked ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(picked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                }
-                Text(conversation.title.isEmpty ? "New Chat" : conversation.title)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if answering && !more {
-                    ProgressView().controlSize(.mini).accessibilityLabel("Answering")
-                }
-            }
-            .contentShape(.rect)
-        }
-        // The highlight stays while the pointer is on the menu's button.
-        .buttonStyle(HoverStyle(padding: EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: more ? 30 : 8), held: open && picked == nil,
-                                hovered: hovering))
-        .overlay(alignment: .trailing) {
-            if more { RowMenuButton(trailing: 3, actions: actions) }
-        }
-        .onHover { hovering = $0 }
-        .contextMenu(menuItems: actions)
-        .accessibilityAddTraits(open || picked == true ? .isSelected : [])
-    }
-}
-
 /// The open conversation, its transcript a web page (`Transcript`), over the composer.
 private struct ConversationView: View {
     @Environment(AppState.self) private var state
@@ -429,7 +341,6 @@ private struct ConversationView: View {
         ChatColumn(newChat: shown == nil) {
             if let conversation = shown {
                 LiveTranscript(page: page(conversation))
-                    .toolbarLine()
                     .transition(Motion.comingAndGoing)
             } else {
                 VStack(spacing: 0) {
@@ -448,7 +359,8 @@ private struct ConversationView: View {
         }
         .animation(Motion.settle, value: shown == nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.background)
+        // A terminal that shows keeps the keyboard.
+        .onAppear { if !state.terminalShows { state.draft.focus() } }
     }
 
     /// The composer, standing on its foot, which the column places.
