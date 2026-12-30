@@ -121,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.runModal()
             exit(1)
         }
-        self.init(state: AppState(runtime: runtime, folders: .user, keychain: .app, defaults: .standard, shell: { .login }))
+        self.init(state: AppState(runtime: runtime, folders: .user, keychain: Keychain.app, defaults: .standard, shell: { .login }))
     }
 
     init(state: AppState) {
@@ -153,6 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
         }
+        // The system's URL cache would keep the last chat, its reply and the API key on the disk in plain text.
+        URLCache.shared.removeAllCachedResponses()
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
         Self.catchTerminate()
         // Off the main queue, which stands still while Sparkle says that the app is up to date.
         termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
@@ -163,7 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         termination?.resume()
         updates.start()
         state.dictation.activate()
-        Task { await state.launch() }
+        Task {
+            await state.launch()
+            state.startLastModel()
+        }
     }
 
     @objc private func quitAtOnce() {
