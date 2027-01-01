@@ -20,6 +20,7 @@ enum Preference {
     static let voice = "voice"
     /// The Kokoro voice to go back to from another model.
     static let kokoroVoice = "kokoroVoice"
+    static let phononVoice = "phononVoice"
     static let voiceSpeed = "voiceSpeed"
     static let voiceThinks = "voiceThinks"
     /// Whether the dictation shortcut works, whether the words are cleaned, and the shortcut.

@@ -23,8 +23,8 @@ final class VoiceSession {
     private(set) var microphone: Float = 0
     /// While muted, the microphone's sound is dropped.
     private(set) var muted = false
-    /// Whether the model is thinking, before its first word.
-    private(set) var reasons = false
+    /// What the reply under way does now.
+    private(set) var activity = "Getting the answer"
     /// The chat the turns go to, whichever is open; nil until a new one is kept.
     var conversation: UUID? { state.chats.conversations.contains { $0.id == chat } ? chat : nil }
     let agent: UUID?
@@ -108,28 +108,28 @@ final class VoiceSession {
         let voice = state.voiceName, engine = VoiceEngine(voice: voice)
         let took = "voiceLoad.\(engine.name)"
         loadStart = .now
-        // The model reads the prompt while the voice loads and greets.
-        if state.chats.streaming == nil, let target = state.voiceTarget(for: agent) {
-            Task { [history, files = state.chats.attachments] in
-                try? await ChatClient.warm(target, history: history, files: files)
-            }
-        }
+        // The model greets while the voice loads, and so has read the chat before the first turn.
+        let target = state.chats.streaming == nil ? state.voiceTarget(for: agent) : nil
+        let history = history, files = state.chats.attachments
         // Without an earlier load to go by: what a later load takes on an M5.
         loadTakes = state.defaults.object(forKey: took) as? Double ?? (engine == .kokoro ? 5 : 20)
         listening = Task { [weak self, speech, sound, speed = state.voiceSpeed] in
             do {
+                async let hello = Self.hello(from: target, after: history, files: files)
                 try await speech.load()
                 guard !Task.isCancelled else { return }
                 self?.loading = "Loading the \(engine.name) voice…"
+                let words = await hello
+                guard !Task.isCancelled else { return }
                 // Making the greeting loads the model that speaks.
-                let greeting = try await speech.synthesize(Self.greeting, voice: voice, speed: Float(speed))
+                let greeting = try await speech.synthesize(words, voice: voice, speed: Float(speed))
                 guard !Task.isCancelled else { return }
                 let microphone = try await sound.start()
                 // Closed while the system asked for the microphone.
                 guard !Task.isCancelled else { return sound.stop() }
                 if let self {
                     state.defaults.set(Date.now.timeIntervalSince(loadStart), forKey: took)
-                    greet(greeting)
+                    greet(words, greeting)
                 }
                 for await samples in microphone {
                     guard !Task.isCancelled else { return }
@@ -143,9 +143,27 @@ final class VoiceSession {
         }
     }
 
+    /// The model's own greeting, which the chat doesn't keep; `greeting` where it gives none.
+    private static func hello(from target: ChatTarget?, after history: [ChatMessage], files: URL) async -> String {
+        guard let target else { return greeting }
+        let now = Date.now.formatted(.dateTime.weekday(.wide).hour().minute())
+        let ask = "(The voice chat just started. It is \(now). Greet me in one short sentence that fits the time. Use no tool.)"
+        var words = ""
+        do {
+            for try await delta in try await ChatClient.reply(to: history + [ChatMessage(role: .user, text: ask)],
+                                                              with: target, files: files) {
+                words += delta.text
+            }
+        } catch {
+            return greeting
+        }
+        let spoken = VoiceText.spoken(words)
+        return spoken.isEmpty ? greeting : spoken
+    }
+
     /// Says that the user can talk; the microphone counts once it is said.
-    private func greet(_ samples: [Float]) {
-        said = Self.greeting
+    private func greet(_ words: String, _ samples: [Float]) {
+        said = VoiceText.untagged(words)
         phase = .speaking
         sound.play(samples)
         answering = Task { [weak self, sound] in
@@ -259,7 +277,7 @@ final class VoiceSession {
 
     private func reply(to words: String) async throws {
         let chats = state.chats
-        reasons = false
+        activity = "Getting the answer"
         replyID = nil
         // A typed message's reply goes first.
         while chats.streaming != nil {
@@ -282,7 +300,18 @@ final class VoiceSession {
             guard let message = running
                 ?? chats.conversations.first(where: { $0.id == sent })?.messages.first(where: { $0.id == id })
             else { break }
-            reasons = !message.reasoning.isEmpty && message.text.isEmpty
+            let tool = message.steps?.last?.runs.first { $0.result == nil }
+            activity = if let tool {
+                tool.title
+            } else if !message.text.isEmpty {
+                "Writing the answer"
+            } else if !message.reasoning.isEmpty {
+                "Thinking"
+            } else if let read = chats.reply?.live.read, read < 1 {
+                "Reading the chat… \(Int(read * 100))%"
+            } else {
+                "Getting the answer"
+            }
             var sentences: [String] = []
             // A round that called tools is whole: its words moved into its step.
             while steps < message.steps?.count ?? 0 {

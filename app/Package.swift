@@ -14,12 +14,15 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.20.0"),
         // The voice chat's local speech models: Silero, Parakeet and Kokoro. Apache 2.0.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.8"),
+        // Phonon, an optional voice for the voice chat. Code MIT or Apache 2.0.
+        .package(url: "https://github.com/gradium-ai/xn-ptts.git", exact: "0.10.2"),
     ],
     targets: [
         .executableTarget(
             name: "Splash",
             dependencies: [.product(name: "Sparkle", package: "Sparkle"), .product(name: "SwiftTerm", package: "SwiftTerm"),
-                           .product(name: "FluidAudio", package: "FluidAudio"), "llama"],
+                           .product(name: "FluidAudio", package: "FluidAudio"),
+                           .product(name: "ptts", package: "xn-ptts"), "llama"],
             path: "Sources/Splash",
             resources: [.copy("Transcript"), .copy("Faces"), .copy("Sounds"), .copy("Words")],
             // Sparkle.framework: in Contents/Frameworks of Splash.app, beside the executable in .build.

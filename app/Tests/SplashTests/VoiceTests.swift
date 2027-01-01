@@ -72,7 +72,9 @@ struct VoiceSessionTests {
         let voice = VoiceSession(state: state, speech: speech, sound: sound)
         voice.start()
         try await waitFor(voice.phase == .listening)
-        #expect(sound.played == 1 && voice.said == "Hi! I'm ready when you are.")
+        let reply = "Spring in Kyoto is short: the blossoms peak in early April."
+        // The greeting is the model's own, and the chat doesn't keep it.
+        #expect(sound.played == 1 && voice.said == reply && state.chats.current == nil)
         // The model has read the voice chat's prompt by then.
         let warmed = try String(contentsOf: runtime.root.appending(path: "warmed"), encoding: .utf8)
         #expect(warmed.contains("create_agent"))
@@ -82,10 +84,9 @@ struct VoiceSessionTests {
         }
         try await waitFor(sound.played > 0, "the answer aloud")
         try await waitFor(voice.phase == .listening && state.chats.streaming == nil, "the next turn")
-        let reply = "Spring in Kyoto is short: the blossoms peak in early April."
         #expect(voice.heard == "When do the blossoms peak?")
         #expect(voice.said == reply)
-        #expect(await speech.spoken == [VoiceSession.greeting, reply])
+        #expect(await speech.spoken == [reply, reply])
         #expect(state.chats.current?.messages.map(\.text) == ["When do the blossoms peak?", reply])
         await Snapshot.save("voice", size: CGSize(width: 720, height: 640), VoiceView(voice: voice).environment(state))
         // The answer asked for at the last pause is the one that is used, and one asked for too early is dropped.

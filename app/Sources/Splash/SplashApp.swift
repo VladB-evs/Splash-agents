@@ -169,6 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await state.launch()
             state.startLastModel()
+            if state.workflows.workflows.contains(where: { $0.schedule.next != nil }) { Notifications.shared.allow() }
+            state.workflows.startClock()
         }
     }
 

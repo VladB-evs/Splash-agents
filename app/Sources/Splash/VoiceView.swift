@@ -75,8 +75,7 @@ extension VoiceSession {
         return switch phase {
         case .loading: loading
         case .listening: note ?? "Listening"
-        case .thinking: reasons ? "Thinking" : "Getting the answer"
-        case .working: "Working"
+        case .thinking, .working: activity
         case .speaking: "Speaking"
         case .failed(let reason): reason
         }
@@ -115,7 +114,8 @@ private struct VoiceOrb: View {
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        TimelineView(.animation(paused: still)) { timeline in
+        // 30 frames a second: the GPU also writes the answer.
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
             let busy = voice.phase == .thinking || voice.phase == .working || voice.phase == .loading
             let level = CGFloat(voice.level)

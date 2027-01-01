@@ -497,7 +497,8 @@ struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(approval.newAgent.map { "\(approval.agent) wants to create the agent “\($0)”" }
+            Text(approval.workflow.map { "\(approval.agent) wants to save to the workflow “\($0)”" }
+                 ?? approval.newAgent.map { "\(approval.agent) wants to create the agent “\($0)”" }
                  ?? approval.editedAgent.map { "\(approval.agent) wants to change the agent “\($0)”" }
                  ?? "\(approval.agent) wants to use \(approval.tool) from \(approval.server)")
                 .font(.callout.weight(.medium))
@@ -513,10 +514,11 @@ struct ApprovalCard: View {
             HStack {
                 Button("Deny") { state.hub.decide(.deny) }
                 Spacer()
-                if approval.newAgent == nil && approval.editedAgent == nil {
+                if approval.newAgent == nil && approval.editedAgent == nil && approval.workflow == nil {
                     Button("Always Allow") { state.hub.decide(.always) }
                 }
-                Button(approval.newAgent != nil ? "Create Agent" : approval.editedAgent != nil ? "Save Changes" : "Allow Once") {
+                Button(approval.workflow != nil ? "Save Workflow" : approval.newAgent != nil ? "Create Agent"
+                       : approval.editedAgent != nil ? "Save Changes" : "Allow Once") {
                     state.hub.decide(.once)
                 }
                     .buttonStyle(.borderedProminent)

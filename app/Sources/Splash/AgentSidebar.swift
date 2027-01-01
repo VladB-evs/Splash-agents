@@ -84,7 +84,7 @@ struct AgentSidebar<Actions: View>: View {
             case .meetings:
                 MeetingList()
             case .workflows:
-                Spacer(minLength: 0)
+                WorkflowList()
             default:
                 ScrollView {
                     LazyVStack(spacing: 2) {

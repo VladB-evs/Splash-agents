@@ -44,9 +44,7 @@ struct ChatScreen: View {
                 case .terminal: TerminalPage()
                 case .meetings: MeetingsView()
                 case .workflows:
-                    ContentUnavailableView("Under Construction", systemImage: "hammer",
-                                           description: Text("Workflows are not ready."))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    WorkflowsView()
                 }
             }
         }

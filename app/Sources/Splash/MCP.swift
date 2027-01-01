@@ -51,7 +51,7 @@ private protocol MCPTransport: Sendable {
 
 /// One initialized session with a server.
 actor MCPConnection {
-    static let version = "2026-06-18"
+    static let version = "2025-06-18"
 
     private let transport: any MCPTransport
     private var lastID = 0

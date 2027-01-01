@@ -1,5 +1,5 @@
 {
-  "originHash" : "c1d49fae1c3f63008c3e51782509f60ab9e8593e6f08f95ff2df2304d15c1c07",
+  "originHash" : "9b229bbe4b33c607077c53e0794756afb0fbd98f58a70d45206e82b783551c5a",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -35,6 +35,15 @@
       "state" : {
         "revision" : "5d14406844143538cd8f8851d2d8a67c1fe443e5",
         "version" : "1.20.0"
+      }
+    },
+    {
+      "identity" : "xn-ptts",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/gradium-ai/xn-ptts.git",
+      "state" : {
+        "revision" : "17250de1522f56e047f6ea9517011ab74c2481f8",
+        "version" : "0.10.2"
       }
     }
   ],

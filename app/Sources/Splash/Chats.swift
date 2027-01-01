@@ -275,6 +275,7 @@ final class ChatStore {
         let removed = deleted.map { file($0.id) }
             + deleted.flatMap(\.attachmentFiles).map { attachments.appending(path: $0) }
         conversations.removeAll { ids.contains($0.id) }
+        changed?()
         files.async { [self] in
             ids.forEach { unwritten[$0] = nil }
             removed.forEach { try? FileManager.default.removeItem(at: $0) }
@@ -514,7 +515,11 @@ final class ChatStore {
         write(conversation)
     }
 
+    /// Hears that a chat was written or deleted.
+    @ObservationIgnored var changed: (() -> Void)?
+
     private func write(_ conversation: Conversation) {
+        changed?()
         files.async { [self] in
             unwritten[conversation.id] = conversation
             writeAll()

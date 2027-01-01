@@ -143,6 +143,16 @@ final class AppState {
                        memory: folders.chats.deletingLastPathComponent().appending(path: "memory.md"),
                        environment: { runtime.userEnvironment })
         hub.meetings = meetings
+        workflows = WorkflowStore(file: folders.chats.deletingLastPathComponent().appending(path: "workflows.json"))
+        hub.workflows = workflows
+        let search = ChatSearch(model: ChatSearch.file(in: voiceModels.folder),
+                                index: folders.chats.deletingLastPathComponent().appending(path: "chat-index.plist"))
+        hub.history = (search, { [chats] in chats.conversations })
+        chats.changed = { [chats] in
+            // After the change is in the list.
+            Task { await search.schedule(chats.conversations) }
+        }
+        chats.changed?()
         draft = Draft(files: chats.attachments, kept: chats.drafts) { [chats] in chats.selection }
         server = Server(runtime: runtime, log: folders.logs.appending(path: "server.log"), defaults: defaults)
         installer = Installer(runtime: runtime, log: folders.logs.appending(path: "install.log"), defaults: defaults)
@@ -180,6 +190,14 @@ final class AppState {
             run: { [hub, chats] call, agent, target, progress in
                 await hub.run(call, for: hub.agent(agent), target: target, files: chats.attachments, progress: progress)
             })
+        workflows.execute = { [weak self] workflow, began in
+            await self?.perform(workflow, began: began) ?? .init(problem: "Splash closed.")
+        }
+        // A run waits while the user talks to a model.
+        workflows.free = { [weak self] in
+            guard let self else { return false }
+            return ready && chats.streaming == nil && voice == nil && !awaitingModel
+        }
         // Asked from the page, which then has the keyboard: the composer takes it back.
         transcript.askAgain = { [weak self] in
             self?.retry()
@@ -518,6 +536,7 @@ final class AppState {
         quitting = true
         endVoice()
         chats.quit()
+        workflows.quit()
         hub.quit()
         meetings.finish()
         drawer.endAll()
@@ -658,9 +677,14 @@ final class AppState {
     /// Starts the agent's model where it doesn't run, and waits until it answers; false where it can't.
     private func loadModel(for agent: UUID?) async -> Bool {
         guard let model = model(for: agent) else { return false }
+        return await load(model)
+    }
+
+    /// Starts `model` where it doesn't run, and waits until it answers; false where it can't.
+    func load(_ model: String) async -> Bool {
         choose(model)
         // Until it answers, or fails, is stopped or gives way to another.
-        while checkedModel == model {
+        while checkedModel == model, !Task.isCancelled {
             if server.answers && server.model == model { return true }
             try? await Task.sleep(for: .milliseconds(200))
         }
@@ -698,6 +722,7 @@ final class AppState {
     }
 
     let meetings: MeetingStore
+    let workflows: WorkflowStore
 
     /// Splash's notes of the meeting, once the model serves.
     func summarize(_ meeting: UUID) {
@@ -725,6 +750,7 @@ final class AppState {
             switch VoiceEngine(voice: chosen) {
             case .nano where voiceModels.hasNano: return chosen
             case .kokoro where voiceModels.voices.contains(chosen): return chosen
+            case .phonon where voiceModels.phononVoices.contains(String(chosen.dropFirst(LocalSpeech.phononVoice.count))): return chosen
             default: return LocalSpeech.voice
             }
         }
@@ -732,6 +758,7 @@ final class AppState {
             withMutation(keyPath: \.voiceName) {
                 defaults.set(newValue, forKey: Preference.voice)
                 if VoiceEngine(voice: newValue) == .kokoro { defaults.set(newValue, forKey: Preference.kokoroVoice) }
+                if VoiceEngine(voice: newValue) == .phonon { defaults.set(newValue, forKey: Preference.phononVoice) }
             }
         }
     }
@@ -740,6 +767,11 @@ final class AppState {
     var kokoroVoice: String {
         let chosen = defaults.string(forKey: Preference.kokoroVoice) ?? LocalSpeech.voice
         return voiceModels.voices.contains(chosen) ? chosen : LocalSpeech.voice
+    }
+
+    /// The Phonon voice chosen last.
+    var phononVoice: String {
+        defaults.string(forKey: Preference.phononVoice) ?? LocalSpeech.phononVoice + "Reuben"
     }
 
     var voiceSpeed: Double {
@@ -780,7 +812,18 @@ final class AppState {
         }
         if mustLoad(for: chats.agent) {
             guard !awaitingModel else { return }
-            return afterLoading { [weak self] in self?.startVoice() }
+            voiceAwaits = true
+            // The voice loads while the model does.
+            let ready = Task { [speech, voice = voiceName, speed = Float(voiceSpeed)] in
+                try? await speech.load()
+                _ = try? await speech.synthesize(VoiceSession.greeting, voice: voice, speed: speed)
+            }
+            return afterLoading { [weak self] in
+                Task {
+                    await ready.value
+                    self?.startVoice()
+                }
+            }
         }
         guard server.answers else { return }
         dictation.cancel()
@@ -798,7 +841,7 @@ final class AppState {
     func voiceTarget(for agent: UUID?) -> ChatTarget? {
         guard var target = target(for: agent) else { return nil }
         let tags = switch VoiceEngine(voice: voiceName) {
-        case .kokoro: ""
+        case .kokoro, .phonon: ""
         case .nano: VoiceText.tags
         }
         target.instructions = [target.instructions, VoiceText.instructions, tags].filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -809,6 +852,8 @@ final class AppState {
     private var target: ChatTarget? { target(for: chats.agent) }
 
     @ObservationIgnored private var warming: Task<Void, Never>?
+    /// Whether a voice chat is what waits for the model.
+    @ObservationIgnored private var voiceAwaits = false
 
     /// Once a model answers and the MCP servers gave their tools, has it read the open agent's prompt ahead of a message.
     private func warmPrompt() {
@@ -816,12 +861,15 @@ final class AppState {
         guard server.phase == .ready else { return }
         warming = Task { [weak self] in
             await self?.hub.ready()
-            guard let self, !Task.isCancelled, chats.streaming == nil, let target else { return }
+            guard let self, !Task.isCancelled, chats.streaming == nil else { return }
+            // A voice chat's instructions make another prompt: reading the typed one first would only delay it.
+            let spoken = voice != nil || voiceAwaits && awaitingModel
+            guard let target = spoken ? voiceTarget(for: chats.agent) : target else { return }
             try? await ChatClient.warm(target, history: chats.current?.messages ?? [], files: chats.attachments)
         }
     }
 
-    private func target(for id: UUID?) -> ChatTarget? {
+    func target(for id: UUID?) -> ChatTarget? {
         guard server.phase == .ready, let model = server.model else { return nil }
         let agent = hub.agent(id)
         return ChatTarget(url: server.settings.url, model: model, acceptsImages: server.acceptsImages, effort: effort,

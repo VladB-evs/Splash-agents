@@ -1,5 +1,6 @@
 import AVFoundation
 import FluidAudio
+import PhononTTS
 
 /// What a voice chat needs of the speech models.
 protocol Speech: Sendable {
@@ -34,16 +35,17 @@ struct VoiceFailure: LocalizedError {
 
 /// The models that can speak. A voice's id tells which one it belongs to.
 enum VoiceEngine: CaseIterable {
-    case kokoro, nano
+    case kokoro, nano, phonon
 
     init(voice: String) {
-        self = voice == LocalSpeech.nano ? .nano : .kokoro
+        self = voice == LocalSpeech.nano ? .nano : voice.hasPrefix(LocalSpeech.phononVoice) ? .phonon : .kokoro
     }
 
     var name: String {
         switch self {
         case .kokoro: "Kokoro"
         case .nano: "Chatterbox Nano"
+        case .phonon: "Phonon"
         }
     }
 }
@@ -58,6 +60,10 @@ actor LocalSpeech: Speech {
     /// Where FluidAudio keeps that model; it takes no other folder.
     static let nanoFolder = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: ".cache/fluidaudio/Models/chatterbox-nano")
+    /// What the id of a Phonon voice starts with, before its name.
+    static let phononVoice = "phonon:"
+    /// Phonon's model and voices, within `folder`.
+    static let phononFolder = "Models/phonon-31m-en"
     /// What one call to it takes, about ten seconds of speech.
     private static let longestPart = 140
     /// The silence that ends the user's turn.
@@ -75,6 +81,7 @@ actor LocalSpeech: Speech {
     private var known: [CustomVocabularyTerm] = []
     private var kokoro: KokoroAneManager?
     private var expressive: ChatterboxNanoManager?
+    private var phonon: Phonon?
     private var loading: Task<AsrModels, any Error>?
     /// Parakeet's parts, for the sound of the dictionary's recorded words.
     private var models: AsrModels?
@@ -88,7 +95,7 @@ actor LocalSpeech: Speech {
         self.idle = idle
     }
 
-    var holdsModels: Bool { loading != nil || vad != nil || kokoro != nil || expressive != nil }
+    var holdsModels: Bool { loading != nil || vad != nil || kokoro != nil || expressive != nil || phonon != nil }
 
     private func begin() {
         calls += 1
@@ -107,6 +114,7 @@ actor LocalSpeech: Speech {
             vad = nil
             kokoro = nil
             expressive = nil
+            phonon = nil
         }
     }
 
@@ -128,6 +136,13 @@ actor LocalSpeech: Speech {
         let nano = ChatterboxNanoManager()
         try await nano.initialize()
         expressive = nano
+    }
+
+    private func loadPhonon() async throws -> Phonon {
+        if let phonon { return phonon }
+        let loaded = try await Phonon.load(models: folder.appending(path: Self.phononFolder), language: .english)
+        phonon = loaded
+        return loaded
     }
 
     /// Whether the model that writes speech down is here.
@@ -293,9 +308,16 @@ actor LocalSpeech: Speech {
             }
             return samples
         }
-        // Kokoro would read a tag as a word.
+        // Kokoro and Phonon would read a tag as a word.
         let text = VoiceText.untagged(text)
         guard !text.isEmpty else { return [] }
+        if VoiceEngine(voice: voice) == .phonon {
+            // Phonon has no speed of its own.
+            let phonon = try await loadPhonon()
+            let name = String(voice.dropFirst(Self.phononVoice.count))
+            if phonon.voice != name { try await phonon.setVoice(name) }
+            return try await phonon.synthesize(text)
+        }
         try await loadSpeaker()
         guard let kokoro else { return [] }
         return try await kokoro.synthesizeDetailed(text: text, voice: voice, speed: speed).samples
@@ -319,15 +341,7 @@ actor LocalSpeech: Speech {
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             throw VoiceFailure(errorDescription: "Allow Splash in System Settings › Privacy & Security › Microphone.")
         }
-        let output = AVAudioEngine()
-        output.attach(player)
-        output.connect(player, to: output.mainMixerNode, format: format)
-        Self.meter(output.mainMixerNode) { [weak self] level in
-            Task { @MainActor in self?.level = level }
-        }
-        try output.start()
-        player.play()
-        self.output = output
+        try openSpeaker()
 
         let input = AVAudioEngine()
         let heard = input.inputNode.outputFormat(forBus: 0)
@@ -339,6 +353,19 @@ actor LocalSpeech: Speech {
         try input.start()
         self.input = input
         return stream
+    }
+
+    /// The speaker alone, which needs no permission.
+    func openSpeaker() throws {
+        let output = AVAudioEngine()
+        output.attach(player)
+        output.connect(player, to: output.mainMixerNode, format: format)
+        Self.meter(output.mainMixerNode) { [weak self] level in
+            Task { @MainActor in self?.level = level }
+        }
+        try output.start()
+        player.play()
+        self.output = output
     }
 
     /// Outside the main actor: the taps run on the audio's thread.

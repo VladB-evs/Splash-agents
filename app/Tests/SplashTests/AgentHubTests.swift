@@ -149,7 +149,7 @@ struct AgentHubTests {
         var splash = AgentProfile.splash
         splash.servers = []
         hub.save(splash)
-        #expect(hub.tools(for: splash).map(\.name) == [AgentHub.recall, AgentHub.remember, AgentHub.delegate, AgentHub.create, AgentHub.edit])
+        #expect(hub.tools(for: splash).map(\.name) == [AgentHub.recall, AgentHub.remember, AgentHub.webSearch, AgentHub.readWebPage, AgentHub.delegate, AgentHub.create, AgentHub.edit])
 
         let store = store(hub)
         store.send("Add 2 and 3", attachments: [], to: target(fake.port, hub))
@@ -191,7 +191,7 @@ struct AgentHubTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let hub = AgentHub(file: folder.appending(path: "agents.json"))
         let splash = hub.agent(nil)
-        #expect(hub.tools(for: splash).map(\.name) == [AgentHub.recall, AgentHub.remember, AgentHub.create])
+        #expect(hub.tools(for: splash).map(\.name) == [AgentHub.recall, AgentHub.remember, AgentHub.webSearch, AgentHub.readWebPage, AgentHub.create])
         #expect(hub.instructions(for: splash) == splash.instructions + "\n\n" + AgentHub.guide + "\n\n" + hub.memory.prompt)
 
         let call = ToolCall(id: "1", name: AgentHub.create,
@@ -207,7 +207,7 @@ struct AgentHubTests {
         }
         let chef = hub.subagents[0]
         #expect(chef.purpose == "Food" && hub.instructions(for: chef) == "You cook.\n\n" + hub.memory.prompt)
-        #expect(hub.tools(for: chef).map(\.name) == [AgentHub.recall, AgentHub.remember])
+        #expect(hub.tools(for: chef).map(\.name) == [AgentHub.recall, AgentHub.remember, AgentHub.webSearch, AgentHub.readWebPage])
         // The name is taken, and a sub-agent can't create agents: neither asks.
         #expect(await hub.run(call, for: splash, target: target, files: folder).failed)
         #expect(await hub.run(call, for: chef, target: target, files: folder).failed)

@@ -89,11 +89,18 @@ struct MemoryPage: View {
                 .background(.fill.quaternary, in: .rect(cornerRadius: 10))
             if let problem = memory.problem { Text(problem).foregroundStyle(.red) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([memory.file]) }
+            Divider()
+            SpeechModelRow(title: "Search past chats by meaning",
+                           detail: "Qwen3-Embedding, about 640 MB. Without it, the search goes by words.",
+                           here: state.voiceModels.searches, name: VoiceModels.searcher) { state.voiceModels.downloadSearcher() }
         }
         .padding(20)
         .frame(maxWidth: 640)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { draft = memory.text }
+        .onAppear {
+            draft = memory.text
+            state.voiceModels.look()
+        }
         .onChange(of: memory.revision) { draft = memory.text }
         // Edited in another app meanwhile.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
