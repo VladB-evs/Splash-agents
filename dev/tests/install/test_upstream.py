@@ -1089,6 +1089,47 @@ class UpstreamTest(unittest.TestCase):
         self.assertLess(time.monotonic() - begun, 2)
         interrupter.join()
 
+    def test_a_model_splash_cannot_serve_is_refused_before_its_vision_tower(self):
+        # With vision or without, a model of another size with an MLX tower,
+        # as Qwen3.5-2B is, is refused for what it is, before anything but
+        # config.json is fetched.
+        def tower(root, prefix):
+            (root / "model.safetensors").unlink()
+            shards = {
+                prefix + "blocks.0.attn.qkv.weight": "model-00001-of-00002.safetensors",
+                "lm_head.weight": "model-00002-of-00002.safetensors",
+            }
+            (root / "model.safetensors.index.json").write_text(
+                json.dumps({"weight_map": shards})
+            )
+            for name in set(shards.values()):
+                (root / name).write_text(name)
+            (root / "preprocessor_config.json").write_text(json.dumps(PROCESSOR))
+
+        def other_size(root):
+            mlx_target(root, DENSE, changes={"hidden_size": 2048})
+            tower(root, "vision_tower.")
+
+        fake = FakeHub(self, self.cache)
+        for model, build, refusal in (
+            (
+                "mlx-community/Qwen3.5-2B-MLX-4bit",
+                other_size,
+                UNSUPPORTED.format(
+                    "text config hidden_size: safetensors 2048, Qwen3.8-27B 5120"
+                ),
+            ),
+        ):
+            fake.publish(model, "a" * 40, build)
+            fake.downloads.clear()
+            with self.subTest(model=model):
+                for language_only in (False, True):
+                    with self.assertRaisesRegex(models.ModelError, refusal):
+                        self.prepare(
+                            selection(self.root, model, language_only=language_only)
+                        )
+                self.assertEqual(fake.downloads, [f"{model}/config.json"])
+
     def test_an_engine_that_cannot_check_a_model_is_named(self):
         # Or one built before the check, which refuses the command line (EX_USAGE).
         fake_hub(self, self.cache)

@@ -61,7 +61,8 @@ Muse Glimmer's, its publisher's own,
 `meta-models/Muse-Glimmer-1.5-30B-assistant`, and Mistral 5 Nano's,
 `tlwu/NemoChonk-Nano-95B-A7B-DFlash2`;
 `incoai/Qwen4-35B-A3B-DFlash2` is a fine-tune of RadixArk's
-`RadixArk/Qwen4-35B-A3B-Dflash2`).
+`RadixArk/Qwen4-35B-A3B-Dflash2`; Qwen3.5-9B's is
+`SpaceB-Lab/Qwen3.5-9B-DFlash2`, a fine-tune of `z-lab/Qwen3.5-9B-DFlash`).
 
 For contributors, a family in the code:
 

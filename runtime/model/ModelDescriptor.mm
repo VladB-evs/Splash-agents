@@ -1264,6 +1264,14 @@ ModelDescriptor describeSourceModel(std::string name, std::string_view targetFor
                                 ? " and is of model type " + std::string(named.UTF8String ?: "")
                                 : std::string()));
   }
+  // A text_config without tie_word_embeddings takes the config's own, where
+  // transformers keeps it for a model with a vision tower (as
+  // mlx-community's Qwen3.5-9B conversions state it).
+  if (!text[@"tie_word_embeddings"] && config[@"tie_word_embeddings"]) {
+    NSMutableDictionary *tied = [text mutableCopy];
+    tied[@"tie_word_embeddings"] = config[@"tie_word_embeddings"];
+    text = tied;
+  }
   // A text_config may name no model type; it is then the config's own with _text after it.
   const std::string type = text[@"model_type"] ? requireString(text, @"model_type", "text model type")
                                                : requireString(config, @"model_type", "model type") + "_text";

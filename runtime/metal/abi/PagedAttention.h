@@ -30,7 +30,9 @@ static_assert(SPLASH_ATTENTION_TILE_ROWS == 8, "a tile's parts divide its eight 
   X(_kv4_g8_d128_w512, 4, 8, 128, 512, SINKS)              \
   X(_kv2_g16_d128, 2, 16, 128, 0, GATES_AFTER_QUERIES)     \
   X(_kv2_g16_d128_w2047, 2, 16, 128, 2047, GATES_AFTER_QUERIES)
-#define SPLASH_ATTENTION_DENSE_GEOMETRIES(X) X(, 4, 6, 256, 0, GATED) SPLASH_ATTENTION_LANE_GEOMETRIES(X)
+// A group of four is not a whole chunk part, so _kv4_g4 has no lane kernels.
+#define SPLASH_ATTENTION_DENSE_GEOMETRIES(X) \
+  X(, 4, 6, 256, 0, GATED) X(_kv4_g4, 4, 4, 256, 0, GATED) SPLASH_ATTENTION_LANE_GEOMETRIES(X)
 
 // A chunk's fused rows, one for each query head of a KV head, run in parts of this many, a threadgroup each. The
 // accelerator's products set the size.

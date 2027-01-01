@@ -78,6 +78,7 @@ def safetensors_tensors(family):
     (8f55c0174eea), Flint's mlx-community/flint-mixed-3-4bit (b1c305855ae7),
     NemoChonk-Nano-95B-A7B's
     mlx-community/NemoChonk-Nano-95B-A7B-Preview-oQ4e-mtp (61c1d01de54b),
+    Qwen3.5-9B's mlx-community/Qwen3.5-9B-4bit (8b2b98c00a6b),
     and the releases whose config.json the family's fixture is:
     Inkling-2-Mini's, thinkingmachines/Inkling-2-Mini (fcd43a4241eb), and
     Muse-Glimmer-1.5-30B's, meta-models/Muse-Glimmer-1.5-30B (4bc2b4050e6e)."""
